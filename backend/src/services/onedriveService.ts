@@ -805,6 +805,7 @@ export async function pullPRFFromExcel(
           BudgetYear = COALESCE(@BudgetYear, BudgetYear),
           RequestedAmount = COALESCE(@RequestedAmount, RequestedAmount),
           Status = COALESCE(@Status, Status),
+          StatusChangedAt = CASE WHEN @Status IS NOT NULL AND ISNULL(Status, '') <> @Status THEN SYSUTCDATETIME() ELSE StatusChangedAt END,
           UpdatedAt = GETDATE()
         WHERE PRFID = @PRFID
       `;

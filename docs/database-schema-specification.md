@@ -10,6 +10,10 @@ The preview receipt is bounded in-memory state (15 minutes), not a new SQL entit
 
 ItemCode retains the part number (64 characters). ItemName is a 200-character display label; the full reviewed description is stored separately in Description (up to 1000). Quantities follow the existing INT schema; money follows existing decimal precision. PRF notes retain a bounded review summary and literal document notes.
 
+## PRF.StatusChangedAt (migration 035)
+
+When `PRF.Status` last changed (DATETIME2, UTC, default `SYSUTCDATETIME()` for new rows). `PRFModel.update` (used by the Pronto sync and the PRF edit API) and the OneDrive/Excel sync set it in the same `UPDATE` when the new status differs from the stored one. There is no trigger: PRF writes use `OUTPUT INSERTED.*` without `INTO`, which SQL Server refuses on a table with triggers. Rows that existed before the column were backfilled with an estimate: `CompletionDate` for completed PRFs, else the latest Pronto approval action (`PRFProntoApprovalHistory.ActionAt`), else `ApprovalDate`, `DateSubmit`, `RequestDate`, `UpdatedAt`. Index `IX_PRF_StatusChangedAt`. Used by `GET /api/reports/recent-status-changes`.
+
 ## PRF.RequiredASAP (migration 029)
 
 `PRF.RequiredASAP BIT NOT NULL DEFAULT 0` marks a Date Required written as "ASAP" on the PRF (product owner, 2026-11-24). `RequiredDate` stays NULL in that case, so no artificial date is stored; if a real date becomes known later (for example from the Pronto sync), both are kept and the UI shows "ASAP · date". It is set by the reviewed upload (`dateRequired = "ASAP"`), the PRF create forms (ASAP checkbox), and PUT `/api/prfs/{id}`; it is read through the PRF list queries (`prf.RequiredASAP` next to `vw_PRFSummary`) and the follow-up list. Follow-up rules are unchanged: `past_required_date` still needs a date.

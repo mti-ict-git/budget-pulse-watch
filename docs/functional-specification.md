@@ -24,3 +24,11 @@ Rows in **Needs IT review and approve / acknowledge** have an **Acknowledge** bu
 
 The same rows show a **Reject** button for admin and doccon users, only when the last hourly read saw "Reject for approval" enabled in Pronto's Approve menu for that requisition; Acknowledge is hidden when the read saw the menu without "Acknowledge for approval". Reject asks for a reason (5 to 500 characters), shown in the confirmation dialog, the row status and the recent requests list. The reason is kept in POMON; it is not typed into Pronto. Approving and converting stay in Pronto.
 
+# Functional specification: Dashboard PRF status (Phase 32)
+
+- **Status pipeline** replaces the Total / Approved / Pending cards: Waiting approval → Approved → On order → Completed, with Cancelled / rejected and Unknown status below. Counts are PRFs submitted in the current year. Each number opens PRF Monitoring filtered by that group and year (`/prf?statusGroup=...&year=...`); PRF Monitoring's Status filter also offers the groups ("Group: ...") next to the exact statuses.
+- Groups: Waiting approval = Req. Approval Reqd, PO Approval required; Approved = Req. Approved; On order = On order, In transit; Completed; Cancelled / rejected = Cancelled, Rejected; Unknown = anything else (for example damaged values such as `Updated:26552`).
+- **Cards**: Budget utilization (with the number of budget lines at or over 100%, opens Budget Overview) and Immediate Action (requisitions waiting for IT and rejected ones in Pronto, opens Immediate Action).
+- **Recent PRFs**: the five PRFs whose status changed most recently, showing the Pronto status text with the group colour, submitter, change date, and who acts next in Pronto. A row opens the PRF in PRF Monitoring.
+- **Budget alerts**: a budget line at 100% or more reads "over budget"; below that, "near limit".
+- The header shows the last Pronto sync time, and says when the last run failed.

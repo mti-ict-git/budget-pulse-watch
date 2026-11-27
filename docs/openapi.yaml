@@ -2006,8 +2006,19 @@ paths:
   /api/reports/dashboard:
     get:
       summary: Dashboard metrics
-      description: Budget utilization is aggregated from non-cancelled PRF item values (`Quantity * UnitPrice`) by item cost code.
+      description: >
+        Budget utilization is aggregated from non-cancelled PRF item values (`Quantity * UnitPrice`)
+        by item cost code. `data.prfs.statusGroups` counts PRFs submitted in `fiscalYear`
+        (YEAR(COALESCE(DateSubmit, RequestDate)), the PRF Monitoring year rule) by status group:
+        waiting_approval (Req. Approval Reqd, PO Approval required), approved (Req. Approved),
+        on_order (On order, In transit), completed, cancelled (Cancelled, Rejected), unknown.
+        `pendingPRFs` = waiting_approval, `approvedPRFs` = approved + on_order + completed,
+        `rejectedPRFs` = cancelled (Phase 32). `data.prontoSync` gives the last Pronto sync run.
       tags: [Reports]
+      parameters:
+        - in: query
+          name: fiscalYear
+          schema: { type: integer }
       responses:
         '200':
           description: Metrics
@@ -2016,6 +2027,46 @@ paths:
               schema:
                 type: object
                 additionalProperties: true
+  /api/reports/recent-status-changes:
+    get:
+      summary: PRFs whose status changed most recently
+      description: >
+        Phase 32. Ordered by `PRF.StatusChangedAt` (newest first). Times before the 2026-11-27 deploy
+        are estimates from the backfill (see migration 035). `nextActionBy` lists approvers Pronto
+        still shows without an action.
+      tags: [Reports]
+      security:
+        - bearerAuth: []
+      parameters:
+        - in: query
+          name: limit
+          schema: { type: integer, minimum: 1, maximum: 20, default: 5 }
+      responses:
+        '200':
+          description: Recent status changes
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success: { type: boolean }
+                  data:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        prfId: { type: integer }
+                        prfNo: { type: string, nullable: true }
+                        status: { type: string, nullable: true, description: Pronto status text }
+                        statusChangedAt: { type: string, format: date-time, nullable: true }
+                        submitBy: { type: string, nullable: true }
+                        amount: { type: number, nullable: true }
+                        currency: { type: string, nullable: true }
+                        costCode: { type: string, nullable: true }
+                        dateSubmit: { type: string, format: date-time, nullable: true }
+                        nextActionBy: { type: array, items: { type: string } }
+        '401':
+          description: Authentication required
 
   /api/reports/budget-summary:
     get:
@@ -2242,6 +2293,12 @@ paths:
           schema:
             type: string
         - in: query
+          name: statusGroup
+          description: Status group (Phase 32); unknown values are ignored
+          schema:
+            type: string
+            enum: [waiting_approval, approved, on_order, completed, cancelled, unknown]
+        - in: query
           name: department
           schema:
             type: string
@@ -2322,6 +2379,21 @@ paths:
           name: limit
           schema:
             type: integer
+        - in: query
+          name: year
+          description: Submit year, YEAR(COALESCE(DateSubmit, RequestDate))
+          schema:
+            type: integer
+        - in: query
+          name: status
+          schema:
+            type: string
+        - in: query
+          name: statusGroup
+          description: Status group (Phase 32); unknown values are ignored
+          schema:
+            type: string
+            enum: [waiting_approval, approved, on_order, completed, cancelled, unknown]
       responses:
         '200':
           description: PRFs with items

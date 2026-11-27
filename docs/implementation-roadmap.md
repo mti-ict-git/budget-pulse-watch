@@ -1553,3 +1553,36 @@ IT can acknowledge again and reject from POMON, offered only when Pronto enables
 - Live, nothing clicked (2026-11-27, `--dry-run` inside the production pronto_sync container): `--acknowledge 56047` and `--reject 56047` both reached "is enabled; checked"; the queue read recorded 56047 `[Acknowledge for approval, Reject for approval]`.
 - Not tested yet: the real clicks, and what Pronto shows after "Reject for approval".
 - Deploy check (2026-11-27): all three containers up and healthy; the first queue read after the restart stored 3 rows with menus (56047 `[Acknowledge for approval, Reject for approval]`, 42300 `[Acknowledge for approval]`); `GET /api/pronto-queue` returns `menuActions`; `POST /api/pronto-queue/56047/reject` with the worker API key returns 403; the page shows Acknowledge and Reject on 56047, and the Reject dialog keeps its button disabled until a reason is typed (opened and cancelled, nothing sent).
+
+## Phase 32 - Dashboard PRF Status Pipeline
+
+### Objective
+
+Make the dashboard PRF numbers and Recent PRFs match the Pronto statuses. Product owner, 2026-11-27: group the statuses, make each count open a filtered list, use a pipeline layout, show the real Pronto status in Recent PRFs, order Recent PRFs by the latest status change.
+
+### Source Documents
+
+- `docs/functional-specification.md` (Dashboard PRF status)
+- `docs/openapi.yaml` (`/api/reports/dashboard`, `/api/reports/recent-status-changes`, `statusGroup` on `/api/prfs` and `/api/prfs/with-items`)
+- `docs/database-schema-specification.md` (`PRF.StatusChangedAt`, migration 035)
+- `docs/open-questions-and-challenges.md` (Damaged PRF status values)
+
+### Checklist
+
+- [x] Shared status groups (`backend/src/utils/prfStatusGroups.ts`, mirrored in `src/lib/prfStatusGroups.ts`), SQL and TypeScript rules.
+- [x] Dashboard metrics: counts by group (submit year), `prontoSync`; old `pendingPRFs` / `approvedPRFs` / `rejectedPRFs` derived from the groups.
+- [x] `PRF.StatusChangedAt` (migration 035, also at startup) set by `PRFModel.update` and the OneDrive sync; backfill estimate; `GET /api/reports/recent-status-changes`.
+- [x] `statusGroup` filter on the PRF list APIs; PRF Monitoring reads `statusGroup` and `year` from the URL and offers the groups in its Status filter.
+- [x] Dashboard page: pipeline, Budget utilization and Immediate Action cards, Recent PRFs with the Pronto status and next approver, "over budget" alert wording, last Pronto sync time.
+- [ ] Deploy and check the page against PRF Monitoring.
+- [ ] Correct the damaged status values (see open questions).
+
+### Output
+
+Dashboard numbers that add up and lead to the matching PRF list; Recent PRFs that show what moved last.
+
+### Challenge / Verification
+
+- Before (2026-11-27, production): Pending PRFs showed 0 while 9 PRFs waited for approval; 23 "On order" PRFs were in no card; "8 rejected" were 8 cancelled; Recent PRFs showed "Pending" for every status that was not approved, completed or cancelled.
+- Read-only query of the new rules on production: submitted in 2026 = waiting approval 9, approved 4, on order 23, completed 163, cancelled 8, unknown 2 (209 PRFs). The backfill estimate puts 55299 (Completed, 27 Nov), 56047, 55996, 56003, 56001 first.
+- 13 node tests (status groups with the production values, SQL rule order, plus the queue tests); backend build, frontend `tsc` and eslint pass.

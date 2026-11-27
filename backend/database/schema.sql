@@ -149,6 +149,7 @@ CREATE TABLE PRF (
     ExchangeRateToIDR DECIMAL(18,6) NOT NULL DEFAULT 1 CHECK (ExchangeRateToIDR > 0),
     Priority NVARCHAR(20) DEFAULT 'Medium' CHECK (Priority IN ('Low', 'Medium', 'High', 'Critical')),
     Status NVARCHAR(100) DEFAULT 'Draft', -- No CHECK constraint - accepts any Excel 'Status in Pronto' values
+    StatusChangedAt DATETIME2 NULL DEFAULT SYSUTCDATETIME(), -- when Status last changed (migration 035)
     RequestDate DATETIME2 NOT NULL DEFAULT GETDATE(),
     RequiredDate DATETIME2,
     RequiredASAP BIT NOT NULL CONSTRAINT DF_PRF_RequiredASAP DEFAULT 0, -- migration 029

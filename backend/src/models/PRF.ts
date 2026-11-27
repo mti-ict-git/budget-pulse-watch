@@ -1,4 +1,5 @@
 import sql from 'mssql';
+import { isStatusGroup, statusGroupSql } from '../utils/prfStatusGroups';
 import { executeQuery } from '../config/database';
 import { PRF, CreatePRFRequest, UpdatePRFRequest, PRFQueryParams, PRFSummary, PRFItem, CreatePRFItemRequest, UpdatePRFParams, AddPRFItemsParams, UpdatePRFItemParams, PRFStatistics } from './types';
 
@@ -147,6 +148,8 @@ export class PRFModel {
     }
     if (updateData.Status) {
       setClause.push('Status = @Status');
+      // Right-hand sides read the row before the update, so this compares old and new status.
+      setClause.push("StatusChangedAt = CASE WHEN ISNULL(Status, '') <> @Status THEN SYSUTCDATETIME() ELSE StatusChangedAt END");
       params.Status = updateData.Status;
     }
     if (updateData.RequiredDate !== undefined) {
@@ -285,6 +288,10 @@ export class PRFModel {
       whereConditions.push('v.Status = @Status');
       params.Status = Status;
     }
+    if (isStatusGroup(queryParams.StatusGroup)) {
+      whereConditions.push(`${statusGroupSql('v.Status')} = @StatusGroup`);
+      params.StatusGroup = queryParams.StatusGroup;
+    }
     if (Year) {
       whereConditions.push('YEAR(COALESCE(v.DateSubmit, v.RequestDate)) = @Year');
       params.Year = Year;
@@ -414,6 +421,10 @@ export class PRFModel {
     if (Status) {
       whereConditions.push('prf.Status = @Status');
       params.Status = Status;
+    }
+    if (isStatusGroup(queryParams.StatusGroup)) {
+      whereConditions.push(`${statusGroupSql('prf.Status')} = @StatusGroup`);
+      params.StatusGroup = queryParams.StatusGroup;
     }
     if (Year) {
       whereConditions.push('YEAR(COALESCE(prf.DateSubmit, prf.RequestDate)) = @Year');
