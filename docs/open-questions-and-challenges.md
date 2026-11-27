@@ -175,3 +175,6 @@ PRF 54123 candidate native-text+image OCR verified after explicit external-provi
 
 The product owner asked whether the hourly queue read (Phase 29) can run in its own worker, so it never waits for a sync cycle. Both would log in to Pronto as `itmt`, so two sessions of one account could be open at once. Not yet known: whether Pronto allows that, and whether the queue's sign-out (`/logout?exit=1`, "signed out of all Pronto applications") also ends the sync's session. Evidence so far: a login while the sync's last session was still open worked; the product owner's own itmt browser session was found signed out during the dry runs, cause unknown. Options: test a queue read during a sync cycle; or give the queue reader its own Pronto account.
 
+## What Pronto shows after "Reject for approval" (2026-11-27)
+
+Not seen yet. Pronto may ask for a reason or a confirmation. The worker cancels any question or new input field and reports its text as `unverified`, so the first real reject is also the probe. If Pronto asks for a reason, the next step is to type the POMON reason into it (decision needed: the reason length Pronto accepts, and whether the POMON reason should be used as is).

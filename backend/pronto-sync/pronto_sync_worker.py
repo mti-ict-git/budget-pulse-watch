@@ -473,7 +473,7 @@ def _report_queue_failure(*, base_url: str, api_key: str, error: str) -> bool:
 
 
 def _claim_action(*, base_url: str, api_key: str) -> Optional[dict]:
-    """Oldest pending acknowledge request from POMON (marked running), or None."""
+    """Oldest pending acknowledge/reject request from POMON (marked running), or None."""
     if not base_url or not api_key:
         return None
     url = base_url.rstrip("/") + "/api/pronto-queue/actions/claim"
@@ -501,14 +501,18 @@ def _report_action_fallback(*, base_url: str, api_key: str, request_id: int, sta
         return
 
 
-def _acknowledge_step(config: SyncConfig, order_no: str, request_id: int) -> Step:
+def _action_step(config: SyncConfig, order_no: str, request_id: int, action: str = "acknowledge", comment: str = "") -> Step:
+    """Step for one Immediate Action request: "acknowledge" or "reject" (with the POMON reason)."""
     headless_arg = "--pronto-headless" if config.headless else "--no-pronto-headless"
-    return Step(
-        name="acknowledge",
-        args=[headless_arg, "--acknowledge", order_no, "--request-id", str(request_id)],
-        enabled=True,
-        script="pronto_action_queue.py",
-    )
+    if action == "reject":
+        args = [headless_arg, "--reject", order_no, "--comment", comment, "--request-id", str(request_id)]
+    else:
+        args = [headless_arg, "--acknowledge", order_no, "--request-id", str(request_id)]
+    return Step(name=action, args=args, enabled=True, script="pronto_action_queue.py")
+
+
+def _acknowledge_step(config: SyncConfig, order_no: str, request_id: int) -> Step:
+    return _action_step(config, order_no, request_id, "acknowledge")
 
 
 def _queue_next_wait(exit_code: int, interval_seconds: int, retry_seconds: int) -> int:
@@ -586,7 +590,7 @@ def main() -> int:
             _report_queue_failure(base_url=base_url, api_key=api_key, error=result.error or "queue: timed out")
 
     def _maybe_run_actions(current: SyncConfig) -> None:
-        """Run acknowledge requests from the Immediate Action page, one at a time."""
+        """Run acknowledge and reject requests from the Immediate Action page, one at a time."""
         nonlocal next_queue_mono
         if not queue_enabled or not current.enabled:
             return
@@ -598,9 +602,19 @@ def main() -> int:
                 return
             request_id = int(claimed["id"])
             order_no = str(claimed["orderNo"])
-            print(f"[pronto-sync] acknowledge_claimed request_id={request_id} order_no={order_no}", flush=True)
+            action = str(claimed.get("action") or "acknowledge")
+            if action not in ("acknowledge", "reject"):
+                _report_action_fallback(
+                    base_url=base_url, api_key=api_key, request_id=request_id, status="failed",
+                    message=f"Unknown action {action!r}; nothing was done.",
+                )
+                continue
+            comment = str(claimed.get("comment") or "")
+            print(f"[pronto-sync] action_claimed request_id={request_id} action={action} order_no={order_no}", flush=True)
             result = _run_step(
-                _acknowledge_step(current, order_no, request_id), timeout_seconds=queue_timeout_seconds, stop_flag=stop_flag
+                _action_step(current, order_no, request_id, action, comment),
+                timeout_seconds=queue_timeout_seconds,
+                stop_flag=stop_flag,
             )
             if result.exit_code != 0:
                 timed_out = result.exit_code == STEP_TIMEOUT_EXIT_CODE
@@ -610,15 +624,15 @@ def main() -> int:
                     request_id=request_id,
                     status="unverified",
                     message=(
-                        "The acknowledge step was stopped after its time limit"
+                        f"The {action} step was stopped after its time limit"
                         if timed_out
-                        else f"The acknowledge step ended without a result ({result.error or 'no error text'})"
+                        else f"The {action} step ended without a result ({result.error or 'no error text'})"
                     )
                     + f"; check {order_no} in Pronto.",
                 )
-            # The acknowledge run also refreshed the queue snapshot.
+            # The action run also refreshed the queue snapshot.
             next_queue_mono = time.monotonic() + queue_interval_seconds
-            print(f"[pronto-sync] acknowledge_done request_id={request_id} exit_code={result.exit_code}", flush=True)
+            print(f"[pronto-sync] action_done request_id={request_id} action={action} exit_code={result.exit_code}", flush=True)
 
     while not stop_flag[0]:
         loop += 1

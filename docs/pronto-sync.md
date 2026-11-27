@@ -276,3 +276,30 @@ The Approve menu on 42300 (rejected) offered: Approve, Approve for convert, Reje
 
 `--check-only` runs steps 3 and the guards and clicks nothing. On 2026-11-26 it skipped 53956 ("Next Action By does not list itmt") and 99999 ("not in the Immediate Action queue").
 
+## Second-round acknowledge and Reject from POMON (Phase 31, added 2026-11-27)
+
+The product owner confirmed (2026-11-27) that IT must acknowledge again when a requisition comes back to MTI IT after another approver acted (56047: MTI IT acknowledged 26/11 12:29, Zorro Zhao acknowledged 27/11 09:27, then MTI IT was waiting again), and asked for a Reject button when Pronto enables it.
+
+### Guard change
+
+An acknowledge is blocked only when the account's own acknowledge is the last action in the current stage. An acknowledge by someone else after it allows a new one; a retry or a double click right after IT's acknowledge is still blocked. Reject is blocked when Next Action By does not list the account or the latest action is already a rejection.
+
+### Approve menu, as seen on 2026-11-27 (56047)
+
+- The toolbar button is `<button name="&Approve">` inside a plain `li.nav_item`; the `pop-host` class appears only after the menu has been opened once. The Phase 30 selector (`li.nav_item.pop-host`) would therefore not find the button on a fresh page; it now uses the `name` attribute.
+- The menu is a column menu titled "Approve": `ul.pro-column-menu-items > li.menu-nodes > a`. Items that cannot be used have the class `disabled-node`. Labels carry shortcut markup (`Re<u>j</u>ect for approval`), so the whole item text is used, not leaf text nodes.
+- On 56047 only "Acknowledge for approval" and "Reject for approval" were enabled; Approve for convert, Remove from approval, Single convert, Bulk convert, Approve and Convert, Hold Requisition and Release from Hold were disabled. Escape closed the menu with nothing selected.
+
+### Hourly read
+
+For each row whose Next Action By lists the account, the read opens the Approve menu, records the enabled items as `menuActions`, and closes it with Escape. A failed menu read leaves `menuActions` null and does not fail the row.
+
+### Reject flow
+
+`POST /api/pronto-queue/{orderNo}/reject` with a reason stores a `reject` request; the worker runs `pronto_action_queue.py --reject <order> --comment <reason> --request-id <id>`. The script follows the acknowledge flow: fresh re-read and guard, cursor proof, Approve menu, click only the enabled item "Reject for approval", and confirm a new entry by the account whose status contains "reject" in PO E001 > Approval Status. What Pronto shows after a reject click has not been seen yet: a question (Yes/No) or a new input field (for example a reason prompt) is cancelled with Escape and reported as `unverified` with the screen text, so the first real reject may need a follow-up.
+
+### Checks on 2026-11-27 (live, nothing clicked, `--dry-run`)
+
+- `--acknowledge 56047`: "Acknowledge for approval" is enabled; checked.
+- `--reject 56047 --comment ...`: "Reject for approval" is enabled; checked.
+- The same runs read the queue: 42300 menu `[Acknowledge for approval]` (rejected, so no buttons), 56047 menu `[Acknowledge for approval, Reject for approval]`, 53956 not read (Next Action By is someone else).

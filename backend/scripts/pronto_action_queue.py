@@ -9,20 +9,27 @@ Safety rules (PO M094 has data-changing actions such as Approve, Correct, Cancel
 - Rows are never clicked: clicking a cell opens supplier editing. The row cursor is moved with the
   list's First / Down navigation buttons instead.
 - Only these controls are clicked: the toolbar labels Next Action By and Approval Status (exact
-  match), the navigation buttons #pro-nav-first, #pro-nav-down and #pro-nav-page-down, and the card
+  match), the toolbar Approve button (opens a menu; Escape closes it), the navigation buttons #pro-nav-first, #pro-nav-down and #pro-nav-page-down, and the card
   close button.
 - Each card is checked against the expected order number (the Requisition field on Next Action By,
   the "Purchase Requisition - <no>" title on Approval Status). A mismatch is recorded as an error
   for that row instead of storing another requisition's data.
 
-Acknowledge (--acknowledge <order> --request-id <id>), the only data-changing action: it re-reads
-the row's Next Action By and Approval Status first and stops unless Next Action By lists the
-logged-in account, the latest action is not a rejection, and that account has not acknowledged in
-the current stage. It proves the cursor is on the row (card check), opens the toolbar Approve menu,
-clicks exactly "Acknowledge for approval" (any other menu shape closes the menu and stops), cancels
-any question dialog, and confirms a new Acknowledge entry in PO E001 > Approval Status. The result
-is posted to POST /api/pronto-queue/actions/<id>/result. --check-only runs the checks and clicks
-nothing.
+Actions (--acknowledge <order> or --reject <order> --comment <reason>, with --request-id <id>),
+the only data-changing steps: the row's Next Action By and Approval Status are re-read first.
+Both stop unless Next Action By lists the logged-in account and the latest action is not a
+rejection; an acknowledge also stops when the account's own acknowledge is the last thing that
+happened in the current stage. The cursor is proved on the row (card check), the toolbar Approve
+menu is opened and exactly "Acknowledge for approval" / "Reject for approval" is clicked, only when
+Pronto shows that item enabled (no "disabled-node"). A question or a new input prompt afterwards is
+cancelled and reported; an OK-only message is read. A new Acknowledge / Reject entry by the
+account in PO E001 > Approval Status confirms the action. The result is posted to
+POST /api/pronto-queue/actions/<id>/result. --check-only runs the checks, opens the menu to see
+the item is enabled, and clicks nothing. The POMON reason of a reject is kept in POMON; it is not
+typed into Pronto.
+
+The hourly read also opens and closes the Approve menu of each row that waits for the account and
+stores the enabled items (menuActions), so the page offers only the buttons Pronto would allow.
 
 Environment: TARGET_URL, PRONTO_USERNAME, PRONTO_PASSWORD, POMON_BASE_URL, POMON_API_KEY,
 PRONTO_HEADLESS (default true).
@@ -63,10 +70,11 @@ from pronto_access import (
 from pronto_po_parse import pair_card_fields, parse_approval_rows
 from pronto_queue_parse import (
     acknowledge_blocker,
+    reject_blocker,
+    new_entry,
     card_value,
     it_display_name,
     label_value,
-    new_acknowledge,
     parse_next_action_rows,
     parse_queue_rows,
 )
@@ -349,9 +357,20 @@ async def gather_queue(page, scan_timeout_ms: int) -> Tuple[str, List[Dict[str, 
             if not await _back_to_queue(page):
                 errors.append("queue_not_restored")
                 break
+        # For a row waiting for IT, record which Approve menu items Pronto enables (e.g. Acknowledge,
+        # Reject), so the page offers only those. Opening and closing the menu changes nothing.
+        row["menuActions"] = None
+        if not errors and it_display_name(row["nextActionBy"], pronto_user):
+            try:
+                row["menuActions"] = await read_menu_actions(page)
+            except Exception as e:
+                _log(f"Queue row {order_no}: Approve menu not read ({e})")
+            if not await _back_to_queue(page):
+                errors.append("queue_not_restored")
         row["errors"] = errors
         _log(
             f"Queue row {order_no}: nextActionBy={len(row['nextActionBy'])} approvals={len(row['approvals'])}"
+            + (f" menu={row['menuActions']}" if row.get("menuActions") is not None else "")
             + (f" errors={errors}" if errors else "")
         )
         if "queue_not_restored" in errors:
@@ -361,11 +380,118 @@ async def gather_queue(page, scan_timeout_ms: int) -> Tuple[str, List[Dict[str, 
     return pronto_user, rows
 
 
-# --- Acknowledge for approval (Phase 30) ---------------------------------------------------------
-# The only data-changing action this script performs, and only for one requested order number.
+# --- Approve menu actions (Phase 30 acknowledge, Phase 31 reject) -------------------------------
+# The only data-changing actions this script performs, and only for one requested order number.
 ACKNOWLEDGE_LABEL = "Acknowledge for approval"
-# Seen in the Approve menu on 2026-11-26; used to tell that the menu (not a card) is open.
-_APPROVE_MENU_MARKERS = ("Approve for convert", "Reject for approval", "Remove from approval")
+REJECT_LABEL = "Reject for approval"
+ACTION_LABELS = {"acknowledge": ACKNOWLEDGE_LABEL, "reject": REJECT_LABEL}
+# Seen on 2026-11-27 (56047): the toolbar button is <button name="&Approve"> in li.nav_item (the li
+# gets "pop-host" only after the menu was opened once). The menu is a column menu titled "Approve":
+# ul.pro-column-menu-items > li.menu-nodes > a; an item that cannot be used has class
+# "disabled-node". The labels hold shortcut markup such as Re<u>j</u>ect, so whole-item text is used.
+_MENU_ITEMS_JS = """() => {
+  const norm = t => (t || '').replace(/\\s+/g, ' ').trim();
+  const menu = Array.from(document.querySelectorAll('.pro-column-menu'))
+    .find(m => m.offsetParent && norm((m.querySelector('.menu-title') || {}).innerText) === 'Approve');
+  if (!menu) return null;
+  return Array.from(menu.querySelectorAll('ul.pro-column-menu-items li.menu-nodes'))
+    .filter(li => li.offsetParent)
+    .map(li => ({label: norm(li.innerText), enabled: !li.classList.contains('disabled-node')}));
+}"""
+
+
+async def _approve_menu_state(page) -> Optional[List[Dict[str, object]]]:
+    """Items of the open Approve menu as [{label, enabled}], or None when it is not open."""
+    return await page.evaluate(_MENU_ITEMS_JS)
+
+
+async def _open_approve_menu(page) -> List[Dict[str, object]]:
+    """Open the toolbar Approve menu (never one of its items) and return its items."""
+    if await _approve_menu_state(page) is not None:
+        await _close_approve_menu(page)
+        if await _approve_menu_state(page) is not None:
+            raise RuntimeError("approve_menu_already_open")
+    button = page.locator("li.nav_item button.pro-mode[name='&Approve']")
+    target = None
+    for i in range(await button.count() - 1, -1, -1):
+        if await button.nth(i).is_visible():
+            target = button.nth(i)
+            break
+    if target is None:
+        raise RuntimeError("approve_toolbar_button_not_found")
+    if not await target.is_enabled():
+        raise RuntimeError("approve_toolbar_button_disabled")
+    await target.click(timeout=10000)
+    deadline = time.monotonic() + 8
+    while time.monotonic() < deadline:
+        items = await _approve_menu_state(page)
+        if items:
+            return items
+        await page.wait_for_timeout(300)
+    await _close_approve_menu(page)
+    raise RuntimeError("approve_menu_did_not_open")
+
+
+async def _close_approve_menu(page) -> None:
+    for _ in range(2):
+        if await _approve_menu_state(page) is None:
+            return
+        await page.keyboard.press("Escape")
+        await page.wait_for_timeout(800)
+
+
+def enabled_labels(items: Optional[List[Dict[str, object]]]) -> List[str]:
+    return [str(i["label"]) for i in (items or []) if i.get("enabled")]
+
+
+async def read_menu_actions(page) -> List[str]:
+    """Enabled Approve menu items for the row under the cursor; opens and closes the menu only."""
+    try:
+        return enabled_labels(await _open_approve_menu(page))
+    finally:
+        await _close_approve_menu(page)
+
+
+async def _click_menu_item(page, label: str) -> bool:
+    item = page.locator(".pro-column-menu ul.pro-column-menu-items li.menu-nodes:not(.disabled-node) > a").filter(
+        has_text=re.compile(r"^\s*" + re.escape(label) + r"\s*$")
+    )
+    for i in range(await item.count() - 1, -1, -1):
+        if await item.nth(i).is_visible():
+            await item.nth(i).click(timeout=10000)
+            return True
+    return False
+
+
+_EDITABLE_JS = """() => Array.from(document.querySelectorAll('input, textarea'))
+  .filter(e => e.offsetParent && !e.readOnly && !e.disabled && !['hidden', 'checkbox', 'radio', 'button', 'submit'].includes((e.type || '').toLowerCase()))
+  .map(e => e.name || e.id || e.className || e.tagName)"""
+
+
+async def _editable_fields(page) -> List[str]:
+    try:
+        return await page.evaluate(_EDITABLE_JS)
+    except Exception:
+        return []
+
+
+async def _handle_after_click(page, fields_before: List[str]) -> str:
+    """Deal with what Pronto shows after the menu click. An OK-only message is read and closed.
+    A question (Yes/No) or a prompt with a new text field (for example a reason) is cancelled with
+    Escape, because its meaning has not been verified; its text is reported instead."""
+    await page.wait_for_timeout(3000)
+    question = await _visible_texts(page, ("Yes", "No"))
+    if question:
+        text = await _screen_text(page, 300)
+        await page.keyboard.press("Escape")
+        raise RuntimeError(f"Pronto asked a question that was not answered: {text!r}")
+    new_fields = [f for f in await _editable_fields(page) if f not in fields_before]
+    if new_fields:
+        text = await _screen_text(page, 400)
+        await page.keyboard.press("Escape")
+        await page.wait_for_timeout(800)
+        raise RuntimeError(f"Pronto showed an input ({new_fields[:3]}) that was cancelled: {text!r}")
+    return await _dismiss_message_box(page)
 
 
 async def _visible_texts(page, texts: Tuple[str, ...]) -> List[str]:
@@ -379,67 +505,14 @@ async def _visible_texts(page, texts: Tuple[str, ...]) -> List[str]:
     return found
 
 
-async def _approve_menu_items(page) -> List[str]:
-    return await page.evaluate(
-        """() => {
-          const host = Array.from(document.querySelectorAll('li.nav_item.pop-host'))
-            .find(li => /^\s*Approve\s*$/.test((li.querySelector('button') || {}).innerText || ''));
-          const root = host || document.body;
-          return Array.from(root.querySelectorAll('*'))
-            .filter(e => e.offsetParent && e.children.length === 0 && (e.innerText || '').trim())
-            .map(e => e.innerText.trim());
-        }"""
-    )
-
-
-async def _open_approve_menu(page) -> List[str]:
-    """Open the toolbar Approve menu (never one of its items) and return the visible item labels."""
-    if await _visible_texts(page, _APPROVE_MENU_MARKERS):
-        await page.keyboard.press("Escape")
-        await page.wait_for_timeout(800)
-        if await _visible_texts(page, _APPROVE_MENU_MARKERS):
-            raise RuntimeError("approve_menu_already_open")
-    button = page.locator("li.nav_item.pop-host button.pro-mode").filter(has_text=re.compile(r"^\s*Approve\s*$"))
-    target = None
-    for i in range(await button.count() - 1, -1, -1):
-        if await button.nth(i).is_visible():
-            target = button.nth(i)
-            break
-    if target is None:
-        raise RuntimeError("approve_toolbar_button_not_found")
-    await target.click(timeout=10000)
-    deadline = time.monotonic() + 8
-    while time.monotonic() < deadline:
-        if await _visible_texts(page, _APPROVE_MENU_MARKERS):
-            return await _approve_menu_items(page)
-        await page.wait_for_timeout(300)
-    raise RuntimeError("approve_menu_did_not_open")
-
-
-async def _close_approve_menu(page) -> None:
-    for _ in range(2):
-        if not await _visible_texts(page, _APPROVE_MENU_MARKERS):
-            return
-        await page.keyboard.press("Escape")
-        await page.wait_for_timeout(800)
-
-
-async def _handle_after_click(page) -> str:
-    """Deal with a dialog after the menu click. An OK-only message is read and closed; a dialog that
-    asks a question is cancelled, because its meaning has not been verified."""
-    await page.wait_for_timeout(3000)
-    question = await _visible_texts(page, ("Yes", "No"))
-    if question:
-        text = await _screen_text(page, 300)
-        await page.keyboard.press("Escape")
-        raise RuntimeError(f"Pronto asked a question that was not answered: {text!r}")
-    return await _dismiss_message_box(page)
-
-
-async def acknowledge(page, order_no: str, scan_timeout_ms: int, check_only: bool) -> Tuple[str, str]:
-    """Acknowledge one requisition for approval. Returns (status, message):
+async def perform_action(
+    page, order_no: str, kind: str, scan_timeout_ms: int, check_only: bool, comment: str = ""
+) -> Tuple[str, str]:
+    """Acknowledge or reject one requisition for approval. Returns (status, message):
     done, skipped (a guard said no), checked (check_only), failed (nothing was clicked in the menu),
-    unverified (the menu item was clicked but no new Acknowledge entry could be found)."""
+    unverified (the menu item was clicked but the new entry could not be confirmed)."""
+    label = ACTION_LABELS[kind]
+    word = "acknowledge" if kind == "acknowledge" else "reject"
     await _open_queue(page, scan_timeout_ms)
     pronto_user = label_value(await _read_card_fields(page), "User")
     table = await _wait_for_table(page, "Order No", 5000)
@@ -457,51 +530,54 @@ async def acknowledge(page, order_no: str, scan_timeout_ms: int, check_only: boo
     before = await _read_on_row(page, index, True, _read_approval_status, order_no)
     if not await _back_to_queue(page):
         raise RuntimeError("queue_not_restored")
-    blocker = acknowledge_blocker(before, next_action_by, pronto_user)
+    blocker = (acknowledge_blocker if kind == "acknowledge" else reject_blocker)(before, next_action_by, pronto_user)
     if blocker:
         return "skipped", blocker
     it_name = it_display_name(next_action_by, pronto_user)
-    if check_only:
-        return "checked", f"{order_no} can be acknowledged by {it_name} ({pronto_user}); nothing was clicked"
     # Prove the cursor is on this row right before the action: the card check fails on any other row.
     await _read_on_row(page, index, True, _read_next_action_by, order_no)
     if not await _back_to_queue(page):
         raise RuntimeError("queue_not_restored")
     items = await _open_approve_menu(page)
-    if ACKNOWLEDGE_LABEL not in items:
+    offered = enabled_labels(items)
+    if label not in offered:
         await _close_approve_menu(page)
-        offered = [t for t in items if t not in ("Approve",)][:12]
-        return "failed", f'"{ACKNOWLEDGE_LABEL}" is not offered for {order_no}; the menu shows {offered}. Nothing was clicked.'
-    item = page.get_by_text(ACKNOWLEDGE_LABEL, exact=True)
-    clicked = False
-    for i in range(await item.count() - 1, -1, -1):
-        if await item.nth(i).is_visible():
-            await item.nth(i).click(timeout=10000)
-            clicked = True
-            break
-    if not clicked:
+        return "failed", f'"{label}" is not enabled for {order_no}; enabled items: {offered}. Nothing was clicked.'
+    if check_only:
         await _close_approve_menu(page)
-        return "failed", f'"{ACKNOWLEDGE_LABEL}" could not be clicked. Nothing was changed.'
-    _log(f"Acknowledge for approval clicked for {order_no}")
+        return "checked", f'{order_no} can be handled by {it_name} ({pronto_user}): "{label}" is enabled; nothing was clicked'
+    fields_before = await _editable_fields(page)
+    if not await _click_menu_item(page, label):
+        await _close_approve_menu(page)
+        return "failed", f'"{label}" could not be clicked. Nothing was changed.'
+    _log(f"{label} clicked for {order_no}")
     try:
-        message = await _handle_after_click(page)
+        message = await _handle_after_click(page, fields_before)
     except Exception as e:
-        return "unverified", f"Clicked {ACKNOWLEDGE_LABEL}, then: {e}. Check {order_no} in Pronto."
+        return "unverified", f"Clicked {label}, then: {e}. Check {order_no} in Pronto."
     try:
         details = await _gather_po_details(
             page, [order_no], with_lines=False, with_line_detail=False, with_approvals=True
         )
         after = (details.get(order_no) or {}).get("approvals") or []
     except Exception as e:
-        return "unverified", f"Clicked {ACKNOWLEDGE_LABEL}, but reading Approval Status afterwards failed ({e}). Check {order_no} in Pronto."
-    entry = new_acknowledge(before, after, it_name)
+        return "unverified", f"Clicked {label}, but reading Approval Status afterwards failed ({e}). Check {order_no} in Pronto."
+    entry = new_entry(before, after, it_name, word)
+    note = f" Pronto said: {message}." if message and message != "message_box" else ""
+    reason = f' POMON reason: "{comment}".' if kind == "reject" and comment else ""
     if entry:
-        note = f" Pronto said: {message}." if message and message != "message_box" else ""
-        return "done", f"Acknowledge by {it_name} recorded in Pronto at {entry.get('action_at_raw') or entry.get('action_at')}.{note}"
+        return "done", (
+            f"{entry.get('status')} by {it_name} recorded in Pronto at {entry.get('action_at_raw') or entry.get('action_at')}."
+            f"{note}{reason}"
+        )
     return "unverified", (
-        f"Clicked {ACKNOWLEDGE_LABEL} but no new Acknowledge by {it_name} was found in Approval Status"
+        f"Clicked {label} but no new {word} entry by {it_name} was found in Approval Status"
         f"{f' (Pronto said: {message})' if message else ''}. Check {order_no} in Pronto."
     )
+
+
+async def acknowledge(page, order_no: str, scan_timeout_ms: int, check_only: bool) -> Tuple[str, str]:
+    return await perform_action(page, order_no, "acknowledge", scan_timeout_ms, check_only)
 
 
 def _post_action_result(base_url: str, api_key: str, request_id: int, status: str, message: str) -> None:
@@ -539,8 +615,15 @@ async def run(args: argparse.Namespace) -> int:
     if not args.dry_run and not (base_url and api_key):
         raise RuntimeError("POMON_BASE_URL and POMON_API_KEY are required (or use --dry-run)")
 
-    if args.acknowledge and not args.check_only and not args.dry_run and not args.request_id:
-        raise RuntimeError("--acknowledge needs --request-id (or --check-only / --dry-run)")
+    if args.acknowledge and args.reject:
+        raise RuntimeError("use either --acknowledge or --reject")
+    kind = "acknowledge" if args.acknowledge else "reject" if args.reject else ""
+    target = args.acknowledge or args.reject
+    if kind and not args.check_only and not args.dry_run and not args.request_id:
+        raise RuntimeError(f"--{kind} needs --request-id (or --check-only / --dry-run)")
+    comment = (args.comment or "").strip()
+    if kind == "reject" and not comment:
+        raise RuntimeError("--reject needs --comment (the reason)")
 
     started = time.monotonic()
     error: Optional[str] = None
@@ -553,15 +636,15 @@ async def run(args: argparse.Namespace) -> int:
         page = await context.new_page()
         try:
             await _login(page, url, username, password)
-            if args.acknowledge:
+            if kind:
                 try:
-                    action = await acknowledge(
-                        page, args.acknowledge, args.scan_timeout_seconds * 1000, args.check_only or args.dry_run
+                    action = await perform_action(
+                        page, target, kind, args.scan_timeout_seconds * 1000, args.check_only or args.dry_run, comment
                     )
                 except Exception as e:
                     # An exception before the menu click means nothing was changed.
-                    action = ("failed", f"Stopped before acknowledging: {str(e)[:500]}. Nothing was changed.")
-                _log(f"Acknowledge {args.acknowledge}: {action[0]} - {action[1]}")
+                    action = ("failed", f"Stopped before the {kind}: {str(e)[:500]}. Nothing was changed.")
+                _log(f"{kind.capitalize()} {target}: {action[0]} - {action[1]}")
                 await _close_card(page)
             # Refresh the queue so the page shows the result (an acknowledged row usually leaves it).
             pronto_user, rows = await gather_queue(page, args.scan_timeout_seconds * 1000)
@@ -572,8 +655,8 @@ async def run(args: argparse.Namespace) -> int:
             await _sign_out(page, url)
             await browser.close()
 
-    if action is None and args.acknowledge:
-        action = ("failed", f"Stopped before acknowledging: {error or 'unknown error'}. Nothing was changed.")
+    if action is None and kind:
+        action = ("failed", f"Stopped before the {kind}: {error or 'unknown error'}. Nothing was changed.")
     if action and args.request_id and not args.dry_run and not args.check_only:
         _post_action_result(base_url, api_key, args.request_id, action[0], action[1])
 
@@ -597,14 +680,16 @@ async def run(args: argparse.Namespace) -> int:
 
 def main() -> int:
     parser = argparse.ArgumentParser(
-        description="Read the Pronto Immediate Action queue (PO M094); optionally acknowledge one requisition."
+        description="Read the Pronto Immediate Action queue (PO M094); optionally acknowledge or reject one requisition."
     )
     parser.add_argument("--dry-run", action="store_true", help="Print the snapshot instead of sending it to POMON")
     parser.add_argument("--pronto-headless", dest="headless", action="store_true", default=True)
     parser.add_argument("--no-pronto-headless", dest="headless", action="store_false")
     parser.add_argument("--acknowledge", default="", help="Order number to acknowledge for approval")
+    parser.add_argument("--reject", default="", help="Order number to reject for approval (needs --comment)")
+    parser.add_argument("--comment", default="", help="With --reject: the reason entered in POMON")
     parser.add_argument("--request-id", type=int, default=0, help="POMON action request id to report the result to")
-    parser.add_argument("--check-only", action="store_true", help="With --acknowledge: run every check, click nothing")
+    parser.add_argument("--check-only", action="store_true", help="With --acknowledge/--reject: run every check, click nothing")
     parser.add_argument("--scan-timeout-seconds", type=int, default=int(os.getenv("PRONTO_QUEUE_SCAN_TIMEOUT_SECONDS", "300")))
     args = parser.parse_args()
     try:

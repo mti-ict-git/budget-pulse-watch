@@ -2,12 +2,13 @@ import { executeQuery } from '../config/database';
 import { loadQueue } from './prontoActionQueue';
 
 /**
- * Requests to acknowledge a requisition for approval in Pronto (Phase 30).
+ * Requests to act on a requisition in Pronto from the Immediate Action page: "Acknowledge for
+ * approval" (Phase 30) and "Reject for approval" (Phase 31, with a reason).
  *
- * A POMON user (admin or doccon) asks for "Acknowledge for approval" on a requisition that the
- * Immediate Action page shows as needing IT action. The request is stored here; the Pronto worker
- * claims pending requests one at a time and runs pronto_action_queue.py --acknowledge, which checks
- * Pronto again before it clicks anything and reports the outcome.
+ * A POMON user (admin or doccon) asks for an action on a requisition that the Immediate Action page
+ * shows as needing IT action. The request is stored here; the Pronto worker claims pending requests
+ * one at a time and runs pronto_action_queue.py --acknowledge / --reject, which checks Pronto again
+ * before it clicks anything and reports the outcome.
  *
  * Statuses: pending -> running -> done | skipped | failed | unverified.
  * - skipped: a check in Pronto said no (no longer waiting for IT, rejected, already acknowledged).
@@ -16,6 +17,14 @@ import { loadQueue } from './prontoActionQueue';
  */
 
 export type ActionStatus = 'pending' | 'running' | 'done' | 'skipped' | 'failed' | 'unverified';
+export type QueueAction = 'acknowledge' | 'reject';
+/** Pronto Approve menu item for each action. */
+export const ACTION_MENU_LABEL: Record<QueueAction, string> = {
+  acknowledge: 'Acknowledge for approval',
+  reject: 'Reject for approval',
+};
+export const REASON_MIN = 5;
+export const REASON_MAX = 500;
 export const FINAL_STATUSES: ActionStatus[] = ['done', 'skipped', 'failed', 'unverified'];
 const OPEN_STATUSES: ActionStatus[] = ['pending', 'running'];
 /** A request still "running" after this long lost its worker (the step timeout is 15 minutes). */
@@ -33,6 +42,7 @@ export interface ActionRequestRow {
   Message: string | null;
   StartedAt: Date | null;
   FinishedAt: Date | null;
+  Comment?: string | null;
 }
 
 export interface ActionRequestView {
@@ -46,6 +56,8 @@ export interface ActionRequestView {
   message: string | null;
   startedAt: string | null;
   finishedAt: string | null;
+  /** Reason of a reject request. */
+  comment: string | null;
 }
 
 export const toActionView = (r: ActionRequestRow): ActionRequestView => ({
@@ -59,6 +71,7 @@ export const toActionView = (r: ActionRequestRow): ActionRequestView => ({
   message: r.Message,
   startedAt: r.StartedAt ? r.StartedAt.toISOString() : null,
   finishedAt: r.FinishedAt ? r.FinishedAt.toISOString() : null,
+  comment: r.Comment ?? null,
 });
 
 export type RequestCheck =
@@ -66,15 +79,26 @@ export type RequestCheck =
   | { ok: false; status: number; message: string };
 
 /**
- * Whether an acknowledge may be requested for `orderNo`, from the stored queue and open requests.
+ * Whether `action` may be requested for `orderNo`, from the stored queue and open requests.
  * The worker checks Pronto again before acting; this only stops requests that cannot be right.
+ * - Both: the requisition must wait for IT, with no other open request for it.
+ * - acknowledge: when the last read saw the Approve menu, "Acknowledge for approval" must be enabled.
+ * - reject: the last read must have seen "Reject for approval" enabled, and a reason is required.
  */
-export const checkAcknowledgeRequest = (
+export const checkActionRequest = (
   orderNo: string,
-  queue: { items: Array<{ orderNo: string; category: string; prfId: number | null }> },
+  action: QueueAction,
+  reason: string | null,
+  queue: { items: Array<{ orderNo: string; category: string; prfId: number | null; menuActions?: string[] | null }> },
   openRequests: Array<{ OrderNo: string; Status: ActionStatus }>
 ): RequestCheck => {
   if (!/^\d+$/.test(orderNo)) return { ok: false, status: 400, message: 'orderNo must be numeric' };
+  if (action === 'reject') {
+    const r = (reason || '').trim();
+    if (r.length < REASON_MIN || r.length > REASON_MAX) {
+      return { ok: false, status: 400, message: `reason must be ${REASON_MIN} to ${REASON_MAX} characters` };
+    }
+  }
   const item = queue.items.find((i) => i.orderNo === orderNo);
   if (!item) {
     return { ok: false, status: 404, message: `${orderNo} is not in the Immediate Action queue for POMON PRFs` };
@@ -86,14 +110,33 @@ export const checkAcknowledgeRequest = (
       message: `${orderNo} is not waiting for IT (${item.category === 'rejected' ? 'it was rejected' : 'Next Action By is someone else'})`,
     };
   }
+  const menu = item.menuActions ?? null;
+  const label = ACTION_MENU_LABEL[action];
+  if ((action === 'reject' || menu !== null) && !(menu || []).includes(label)) {
+    return {
+      ok: false,
+      status: 409,
+      message: `Pronto did not offer "${label}" for ${orderNo} at the last read`,
+    };
+  }
   if (openRequests.some((r) => r.OrderNo === orderNo && OPEN_STATUSES.includes(r.Status))) {
-    return { ok: false, status: 409, message: `An acknowledge for ${orderNo} is already queued` };
+    return { ok: false, status: 409, message: `A request for ${orderNo} is already queued` };
   }
   return { ok: true, prfId: item.prfId };
 };
 
+/** Phase 30 name, kept for callers and tests. */
+export const checkAcknowledgeRequest = (
+  orderNo: string,
+  queue: { items: Array<{ orderNo: string; category: string; prfId: number | null; menuActions?: string[] | null }> },
+  openRequests: Array<{ OrderNo: string; Status: ActionStatus }>
+): RequestCheck => checkActionRequest(orderNo, 'acknowledge', null, queue, openRequests);
+
 const SELECT_COLUMNS = `RequestID, OrderNo, Action, PRFID, RequestedByUserID, RequestedByName, RequestedAt, Status,
-  Message, StartedAt, FinishedAt`;
+  Message, StartedAt, FinishedAt, Comment`;
+const OUTPUT_COLUMNS = `inserted.RequestID, inserted.OrderNo, inserted.Action, inserted.PRFID, inserted.RequestedByUserID,
+            inserted.RequestedByName, inserted.RequestedAt, inserted.Status, inserted.Message, inserted.StartedAt,
+            inserted.FinishedAt, inserted.Comment`;
 
 const writeAudit = async (requestId: number, action: 'INSERT' | 'UPDATE', userId: number | null, values: object) => {
   // AuditLog.ChangedBy references Users; LDAP users and the worker may not have a row there, so
@@ -117,32 +160,39 @@ export const listOpenRequests = async (): Promise<Array<{ OrderNo: string; Statu
   return result.recordset;
 };
 
-export const createAcknowledgeRequest = async (
+export const createActionRequest = async (
   orderNo: string,
+  action: QueueAction,
+  reason: string | null,
   user: { UserID?: number; FirstName?: string; LastName?: string; Username?: string }
 ): Promise<{ ok: true; request: ActionRequestView } | { ok: false; status: number; message: string }> => {
   const [queue, open] = await Promise.all([loadQueue(), listOpenRequests()]);
-  const check = checkAcknowledgeRequest(orderNo, queue, open);
+  const check = checkActionRequest(orderNo, action, reason, queue, open);
   if (!check.ok) return check;
   const name = [user.FirstName, user.LastName].filter(Boolean).join(' ').trim() || user.Username || null;
+  const comment = action === 'reject' ? (reason || '').trim() : null;
   const result = await executeQuery<ActionRequestRow>(
-    `INSERT INTO dbo.ProntoQueueActionRequest (OrderNo, Action, PRFID, RequestedByUserID, RequestedByName, RequestedAt, Status)
-     OUTPUT inserted.RequestID, inserted.OrderNo, inserted.Action, inserted.PRFID, inserted.RequestedByUserID,
-            inserted.RequestedByName, inserted.RequestedAt, inserted.Status, inserted.Message, inserted.StartedAt,
-            inserted.FinishedAt
-     VALUES (@OrderNo, 'acknowledge', @PRFID, @UserID, @Name, @Now, 'pending')`,
-    { OrderNo: orderNo, PRFID: check.prfId, UserID: user.UserID ?? null, Name: name, Now: new Date() }
+    `INSERT INTO dbo.ProntoQueueActionRequest (OrderNo, Action, PRFID, RequestedByUserID, RequestedByName, RequestedAt, Status, Comment)
+     OUTPUT ${OUTPUT_COLUMNS}
+     VALUES (@OrderNo, @Action, @PRFID, @UserID, @Name, @Now, 'pending', @Comment)`,
+    { OrderNo: orderNo, Action: action, PRFID: check.prfId, UserID: user.UserID ?? null, Name: name, Now: new Date(), Comment: comment }
   );
   const row = result.recordset[0];
   await writeAudit(row.RequestID, 'INSERT', user.UserID ?? null, {
-    action: 'acknowledge for approval (Pronto)',
+    action: `${ACTION_MENU_LABEL[action].toLowerCase()} (Pronto)`,
     orderNo,
     prfId: check.prfId,
     requestedBy: name,
+    reason: comment,
     status: 'pending',
   });
   return { ok: true, request: toActionView(row) };
 };
+
+export const createAcknowledgeRequest = (
+  orderNo: string,
+  user: { UserID?: number; FirstName?: string; LastName?: string; Username?: string }
+) => createActionRequest(orderNo, 'acknowledge', null, user);
 
 /** Gives the worker the oldest pending request (marked running), after expiring lost runs. */
 export const claimNextRequest = async (): Promise<ActionRequestView | null> => {
@@ -161,9 +211,7 @@ export const claimNextRequest = async (): Promise<ActionRequestView | null> => {
         ORDER BY RequestedAt, RequestID
      )
      UPDATE next SET Status = 'running', StartedAt = @Now
-     OUTPUT inserted.RequestID, inserted.OrderNo, inserted.Action, inserted.PRFID, inserted.RequestedByUserID,
-            inserted.RequestedByName, inserted.RequestedAt, inserted.Status, inserted.Message, inserted.StartedAt,
-            inserted.FinishedAt`,
+     OUTPUT ${OUTPUT_COLUMNS}`,
     { Now: now }
   );
   const row = result.recordset[0];
@@ -193,16 +241,14 @@ export const finishRequest = async (
   const result = await executeQuery<ActionRequestRow>(
     `UPDATE dbo.ProntoQueueActionRequest
         SET Status = @Status, Message = @Message, FinishedAt = @Now
-     OUTPUT inserted.RequestID, inserted.OrderNo, inserted.Action, inserted.PRFID, inserted.RequestedByUserID,
-            inserted.RequestedByName, inserted.RequestedAt, inserted.Status, inserted.Message, inserted.StartedAt,
-            inserted.FinishedAt
+     OUTPUT ${OUTPUT_COLUMNS}
       WHERE RequestID = @RequestID AND Status = 'running'`,
     { RequestID: requestId, Status: status, Message: message || null, Now: new Date() }
   );
   const row = result.recordset[0];
   if (!row) return null;
   await writeAudit(row.RequestID, 'UPDATE', auditUserId ?? row.RequestedByUserID, {
-    action: 'acknowledge for approval (Pronto)',
+    action: `${(ACTION_MENU_LABEL[row.Action as QueueAction] || row.Action).toLowerCase()} (Pronto)`,
     orderNo: row.OrderNo,
     status,
     message,

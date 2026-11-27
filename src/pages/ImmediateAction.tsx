@@ -14,16 +14,22 @@ import {
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Label } from "@/components/ui/label";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { Textarea } from "@/components/ui/textarea";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { authService } from "@/services/authService";
 import { useAuth } from "@/contexts/AuthContext";
 import { useToast } from "@/hooks/use-toast";
 import {
-  ACTION_STATUS_LABEL,
+  REASON_MAX,
+  REASON_MIN,
+  actionStatusLabel,
+  isActionOffered,
   isOpenAction,
   latestActionByOrder,
-  requestAcknowledge,
+  requestQueueAction,
+  type QueueAction,
   type QueueActionRequest,
   fetchProntoQueue,
   formatAmount,
@@ -44,7 +50,7 @@ const SECTIONS: Array<{ category: QueueCategory; title: string; hint: string; to
   {
     category: "it_action",
     title: "Needs IT review and approve / acknowledge",
-    hint: "Next Action By is MTI IT. Review the requisition, then use Acknowledge (admin and doccon) or act in Pronto.",
+    hint: "Next Action By is MTI IT. Review the requisition, then use Acknowledge or Reject (admin and doccon; only what Pronto enables) or act in Pronto.",
     tone: "border-l-amber-500",
   },
   {
@@ -125,7 +131,7 @@ function ActionStatusLine({ action }: { action: QueueActionRequest }) {
     <div className={`mt-1 flex items-start gap-1 text-xs ${ACTION_TONE[action.status]}`}>
       {isOpenAction(action) ? <Loader2 className="mt-0.5 h-3 w-3 shrink-0 animate-spin" /> : action.status === "done" ? <CheckCircle2 className="mt-0.5 h-3 w-3 shrink-0" /> : null}
       <span>
-        {ACTION_STATUS_LABEL[action.status]}
+        {actionStatusLabel(action)}
         {action.requestedBy ? ` · by ${action.requestedBy}` : ""}
         {action.message && !isOpenAction(action) ? ` · ${action.message}` : ""}
       </span>
@@ -136,10 +142,10 @@ function ActionStatusLine({ action }: { action: QueueActionRequest }) {
 interface RowActions {
   actionsByOrder: Map<string, QueueActionRequest>;
   canAcknowledge: boolean;
-  onAcknowledge: (item: QueueItem) => void;
+  onAction: (item: QueueItem, action: QueueAction) => void;
 }
 
-function QueueRow({ item, actionsByOrder, canAcknowledge, onAcknowledge }: { item: QueueItem } & RowActions) {
+function QueueRow({ item, actionsByOrder, canAcknowledge, onAction }: { item: QueueItem } & RowActions) {
   const latest = item.latestAction;
   const action = actionsByOrder.get(item.orderNo);
   const busy = !!action && isOpenAction(action);
@@ -176,9 +182,19 @@ function QueueRow({ item, actionsByOrder, canAcknowledge, onAcknowledge }: { ite
       <TableCell className="min-w-[160px] text-sm">{summarizeNextActionBy(item.nextActionBy)}</TableCell>
       <TableCell className="text-right">
         <div className="flex justify-end gap-2">
-          {item.category === "it_action" && canAcknowledge && (
-            <Button size="sm" className="h-7 px-2 text-xs" disabled={busy} onClick={() => onAcknowledge(item)}>
+          {canAcknowledge && isActionOffered(item, "acknowledge") && (
+            <Button size="sm" className="h-7 px-2 text-xs" disabled={busy} onClick={() => onAction(item, "acknowledge")}>
               {busy ? "Queued" : "Acknowledge"}
+            </Button>
+          )}
+          {canAcknowledge && isActionOffered(item, "reject") && !busy && (
+            <Button
+              size="sm"
+              variant="outline"
+              className="h-7 border-red-300 px-2 text-xs text-red-700 hover:bg-red-50 hover:text-red-800 dark:text-red-400"
+              onClick={() => onAction(item, "reject")}
+            >
+              Reject
             </Button>
           )}
           <QueueDetails item={item} />
@@ -216,7 +232,8 @@ export default function ImmediateAction() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [showOthers, setShowOthers] = useState(false);
-  const [confirmItem, setConfirmItem] = useState<QueueItem | null>(null);
+  const [confirm, setConfirm] = useState<{ item: QueueItem; action: QueueAction } | null>(null);
+  const [reason, setReason] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const active = useRef<AbortController | null>(null);
   const { user } = useAuth();
@@ -253,24 +270,36 @@ export default function ImmediateAction() {
     return () => window.clearInterval(timer);
   }, [hasOpenAction, load]);
 
-  const submitAcknowledge = async () => {
-    if (!confirmItem) return;
+  const openConfirm = (item: QueueItem, action: QueueAction) => {
+    setReason("");
+    setConfirm({ item, action });
+  };
+  const trimmedReason = reason.trim();
+  const reasonOk = trimmedReason.length >= REASON_MIN && trimmedReason.length <= REASON_MAX;
+
+  const submitAction = async () => {
+    if (!confirm) return;
+    const { item, action } = confirm;
+    if (action === "reject" && !reasonOk) return;
+    const label = action === "reject" ? "Reject" : "Acknowledge";
     setSubmitting(true);
     try {
-      await requestAcknowledge(confirmItem.orderNo, authService.getAuthHeaders());
+      await requestQueueAction(item.orderNo, action, authService.getAuthHeaders(), trimmedReason);
       toast({
-        title: `Acknowledge queued for ${confirmItem.orderNo}`,
-        description: "The Pronto worker checks the requisition again and acknowledges it. This page updates by itself.",
+        title: `${label} queued for ${item.orderNo}`,
+        description: "The Pronto worker checks the requisition again before it acts. This page updates by itself.",
       });
-      setConfirmItem(null);
+      setConfirm(null);
       await load();
     } catch (e) {
-      toast({ title: "Acknowledge not queued", description: e instanceof Error ? e.message : "Failed", variant: "destructive" });
+      toast({ title: `${label} not queued`, description: e instanceof Error ? e.message : "Failed", variant: "destructive" });
     } finally {
       setSubmitting(false);
     }
   };
-  const rowActions: RowActions = { actionsByOrder, canAcknowledge, onAcknowledge: setConfirmItem };
+  const rowActions: RowActions = { actionsByOrder, canAcknowledge, onAction: openConfirm };
+  const confirmItem = confirm?.item ?? null;
+  const isReject = confirm?.action === "reject";
 
   return (
     <div className="merdeka-overview space-y-5">
@@ -279,7 +308,7 @@ export default function ImmediateAction() {
           <p className="merdeka-eyebrow">Pronto / Approve/Review Requisitions</p>
           <h1 className="text-[22px] font-semibold">Immediate Action</h1>
           <p className="text-muted-foreground">
-            Requisitions in the Pronto Immediate Action queue that belong to POMON PRFs (including split POs). Acknowledge runs in Pronto through the worker; other actions stay in Pronto.
+            Requisitions in the Pronto Immediate Action queue that belong to POMON PRFs (including split POs). Acknowledge and Reject run in Pronto through the worker; other actions stay in Pronto.
           </p>
         </div>
         <div className="flex items-center gap-3">
@@ -355,14 +384,15 @@ export default function ImmediateAction() {
       {actions.length > 0 && (
         <Card>
           <CardHeader className="pb-2">
-            <CardTitle className="text-base">Recent acknowledge requests</CardTitle>
-            <p className="text-xs text-muted-foreground">Requests from this page in the last 14 days. An acknowledged requisition usually leaves the Immediate Action queue.</p>
+            <CardTitle className="text-base">Recent requests</CardTitle>
+            <p className="text-xs text-muted-foreground">Acknowledge and reject requests from this page in the last 14 days. A handled requisition usually leaves the Immediate Action queue.</p>
           </CardHeader>
           <CardContent className="overflow-x-auto">
             <Table>
               <TableHeader>
                 <TableRow>
                   <TableHead>Order No</TableHead>
+                  <TableHead>Action</TableHead>
                   <TableHead>Requested</TableHead>
                   <TableHead>Status</TableHead>
                   <TableHead>Result</TableHead>
@@ -372,8 +402,12 @@ export default function ImmediateAction() {
                 {actions.map((a) => (
                   <TableRow key={a.id} className="align-top">
                     <TableCell className="whitespace-nowrap font-medium">{a.orderNo}</TableCell>
+                    <TableCell className="text-sm">
+                      <span className={a.action === "reject" ? "text-red-700 dark:text-red-400" : ""}>{a.action === "reject" ? "Reject" : "Acknowledge"}</span>
+                      {a.comment && <div className="max-w-[260px] text-xs italic text-muted-foreground">"{a.comment}"</div>}
+                    </TableCell>
                     <TableCell className="whitespace-nowrap text-sm">{formatLocal(a.requestedAt)}<div className="text-xs text-muted-foreground">{a.requestedBy || "-"}</div></TableCell>
-                    <TableCell className={`whitespace-nowrap text-sm ${ACTION_TONE[a.status]}`}>{ACTION_STATUS_LABEL[a.status]}</TableCell>
+                    <TableCell className={`whitespace-nowrap text-sm ${ACTION_TONE[a.status]}`}>{actionStatusLabel(a)}</TableCell>
                     <TableCell className="text-sm">{a.message || (isOpenAction(a) ? "" : "-")}{a.finishedAt && <div className="text-xs text-muted-foreground">{formatLocal(a.finishedAt)}</div>}</TableCell>
                   </TableRow>
                 ))}
@@ -383,10 +417,12 @@ export default function ImmediateAction() {
         </Card>
       )}
 
-      <AlertDialog open={!!confirmItem} onOpenChange={(open) => { if (!open && !submitting) setConfirmItem(null); }}>
+      <AlertDialog open={!!confirm} onOpenChange={(open) => { if (!open && !submitting) setConfirm(null); }}>
         <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle>Acknowledge {confirmItem?.orderNo} for approval in Pronto?</AlertDialogTitle>
+            <AlertDialogTitle>
+              {isReject ? "Reject" : "Acknowledge"} {confirmItem?.orderNo} for approval in Pronto?
+            </AlertDialogTitle>
             <AlertDialogDescription asChild>
               <div className="space-y-2 text-sm">
                 <p>
@@ -394,19 +430,44 @@ export default function ImmediateAction() {
                   {confirmItem?.prfNo ? ` · ${confirmItem.isSplit ? `split of PRF ${confirmItem.prfNo}` : `PRF ${confirmItem.prfNo}`}` : ""}
                 </p>
                 <p>
-                  The Pronto worker runs "Acknowledge for approval" in Approve/Review Requisitions as{" "}
+                  The Pronto worker runs "{isReject ? "Reject for approval" : "Acknowledge for approval"}" in Approve/Review Requisitions as{" "}
                   <strong>{data?.prontoUser || "itmt"}</strong>. Pronto records it under that account; POMON records that you asked for it.
                 </p>
-                <p>
-                  Before it clicks anything, it checks Pronto again and stops if Next Action By is no longer IT, the requisition was rejected, or it was already acknowledged. It may take a few minutes, longer while a Pronto sync is running.
-                </p>
+                {isReject ? (
+                  <p>
+                    Before it clicks anything, it checks Pronto again and stops if Next Action By is no longer IT, the requisition is already rejected, or Pronto does not enable "Reject for approval". The reason is kept in POMON. If Pronto asks for a reason of its own, the worker cancels that prompt and reports it.
+                  </p>
+                ) : (
+                  <p>
+                    Before it clicks anything, it checks Pronto again and stops if Next Action By is no longer IT, the requisition was rejected, or IT already acknowledged and nobody acted after that. It may take a few minutes, longer while a Pronto sync is running.
+                  </p>
+                )}
               </div>
             </AlertDialogDescription>
           </AlertDialogHeader>
+          {isReject && (
+            <div className="space-y-1">
+              <Label htmlFor="reject-reason">Reason (required)</Label>
+              <Textarea
+                id="reject-reason"
+                value={reason}
+                maxLength={REASON_MAX}
+                rows={3}
+                placeholder="Why IT rejects this requisition"
+                onChange={(e) => setReason(e.target.value)}
+                disabled={submitting}
+              />
+              <p className="text-xs text-muted-foreground">{trimmedReason.length}/{REASON_MAX} characters, at least {REASON_MIN}.</p>
+            </div>
+          )}
           <AlertDialogFooter>
             <AlertDialogCancel disabled={submitting}>Cancel</AlertDialogCancel>
-            <AlertDialogAction disabled={submitting} onClick={(e) => { e.preventDefault(); void submitAcknowledge(); }}>
-              {submitting ? "Queuing…" : "Acknowledge"}
+            <AlertDialogAction
+              disabled={submitting || (isReject && !reasonOk)}
+              className={isReject ? "bg-red-600 text-white hover:bg-red-700" : undefined}
+              onClick={(e) => { e.preventDefault(); void submitAction(); }}
+            >
+              {submitting ? "Queuing…" : isReject ? "Reject" : "Acknowledge"}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>

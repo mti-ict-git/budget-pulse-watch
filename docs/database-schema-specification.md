@@ -31,6 +31,8 @@ ItemCode retains the part number (64 characters). ItemName is a 200-character di
 
 `ProntoActionQueue` holds the last successful read of Pronto PO M094 "Approve/Review Requisitions (Immediate Action Req'd)", one row per requisition (`OrderNo` is the primary key). The Pronto worker reads the queue every hour; `POST /api/pronto-queue/snapshot` replaces the whole table in one transaction. A failed read does not touch the table.
 
+`ProntoActionQueue.MenuActionsJson` (NVARCHAR(1000), nullable, migration 034): JSON array of the PO M094 Approve menu items that Pronto enabled for a row waiting for the queue account at the last read (for example `["Acknowledge for approval","Reject for approval"]`); NULL when the menu was not read. It decides which buttons the Immediate Action page offers.
+
 - List columns as shown in Pronto: `Supplier`, `Warehouse`, `DueDate`, `RequestUser`, `CostCategory`, `ReqTotal`, `Currency`, `LocalValue`, `Auth`, `ActionGroup` (the list's Action column), `Buyer`, `StockGroup`, `Priority`.
 - `NextActionByJson` and `ApprovalsJson` are JSON arrays of the Next Action By rows (`name`, `user`, `hierarchy`) and the Approval Status rows (`lineNo`, `approvalUser`, `actionAt` as Pronto wall-clock time, `actionAtRaw`, `status`, `comment`). They are only shown, never queried, so they are not split into tables.
 - `ReadErrors` lists problems reading that row (for example a card that showed another requisition).
@@ -38,12 +40,12 @@ ItemCode retains the part number (64 characters). ItemName is a 200-character di
 - Read status lives in `AppSettings`: `ProntoQueueCheckedAt` (last attempt), `ProntoQueueLastSuccessAt`, `ProntoQueueUser` (the Pronto account that read the queue; used to decide "Next Action By is IT"), `ProntoQueueError` (error of the last attempt, NULL on success).
 - The backend creates the table and columns at startup if they are missing (same definition as migration 032).
 
-## Pronto acknowledge requests (migration 033)
+## Pronto acknowledge and reject requests (migrations 033, 034)
 
-`ProntoQueueActionRequest` records every request from the Immediate Action page to "Acknowledge for approval" a requisition in Pronto (Phase 30) and its outcome. It is the main record of who asked; Pronto itself records the acknowledge under the worker's account (itmt).
+`ProntoQueueActionRequest` records every request from the Immediate Action page to "Acknowledge for approval" (Phase 30) or "Reject for approval" (Phase 31) a requisition in Pronto, and its outcome. `Action` is `acknowledge` or `reject`; `Comment` (NVARCHAR(500), migration 034) holds the reason entered in POMON for a reject. The reason stays in POMON; it is not typed into Pronto. It is the main record of who asked; Pronto itself records the acknowledge under the worker's account (itmt).
 
-- `Status`: `pending` (queued), `running` (claimed by the worker), then `done`, `skipped` (a check in Pronto said no), `failed` (stopped before the menu click; nothing changed) or `unverified` (the menu item was clicked but the new Acknowledge entry could not be confirmed). A request running for more than 30 minutes is set to `unverified` when the next one is claimed.
+- `Status`: `pending` (queued), `running` (claimed by the worker), then `done`, `skipped` (a check in Pronto said no), `failed` (stopped before the menu click; nothing changed) or `unverified` (the menu item was clicked but the new Acknowledge / Rejected entry could not be confirmed). A request running for more than 30 minutes is set to `unverified` when the next one is claimed.
 - `Message` holds the worker's explanation (for example "MTI IT already acknowledged at ..." or the time Pronto recorded the acknowledge).
 - `RequestedByUserID` has no foreign key, because LDAP users sign in with an id from `LDAPUserAccess`; `RequestedByName` keeps the display name. An `AuditLog` row (`TableName = 'ProntoQueueActionRequest'`) is also written when the id is a local user; it is skipped otherwise.
-- Times are stored in UTC from the backend. The backend creates the table at startup if it is missing (same definition as migration 033).
+- Times are stored in UTC from the backend. The backend creates the table at startup if it is missing (same definition as migration 033) and adds `Comment` if it is missing (migration 034).
 

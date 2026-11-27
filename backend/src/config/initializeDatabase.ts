@@ -218,6 +218,14 @@ export const ensureTablesExist = async (): Promise<void> => {
         );
     `);
 
+    // Phase 31 columns, same definition as migration 034.
+    await executeQuery(`
+      IF COL_LENGTH('dbo.ProntoActionQueue', 'MenuActionsJson') IS NULL
+        ALTER TABLE dbo.ProntoActionQueue ADD MenuActionsJson NVARCHAR(1000) NULL;
+      IF COL_LENGTH('dbo.ProntoQueueActionRequest', 'Comment') IS NULL
+        ALTER TABLE dbo.ProntoQueueActionRequest ADD Comment NVARCHAR(500) NULL;
+    `);
+
     const checkSettingsRow = `SELECT COUNT(*) AS Count FROM AppSettings`;
     const settingsCount = await executeQuery<{ Count: number }>(checkSettingsRow);
     const hasSettingsRow = (settingsCount.recordset[0]?.Count || 0) > 0;

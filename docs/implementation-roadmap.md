@@ -1516,3 +1516,39 @@ IT can acknowledge from POMON, with the same checks a careful person does in Pro
 - Backend build, frontend `tsc`, `vite build` and eslint pass. The page has not been checked in a browser (local backend points at production).
 - Deploy check (2026-11-27): all three containers up and healthy; `GET /api/pronto-queue` returns 200 with the `actions` field (empty), so the request table exists; `POST /api/pronto-queue/42300/acknowledge` with the worker API key returns 403; the served bundle contains the new page text. The first queue read after the restart failed (`first_button_not_found`); the stored snapshot from 02:23 WITA stayed in place and the worker retries 10 minutes after the 12-hour sync cycle ends.
 
+
+## Phase 31 - Second-Round Acknowledge And Reject From The Immediate Action Page
+
+### Objective
+
+Let IT acknowledge a requisition that comes back to MTI IT after another approver acted, and reject a requisition from POMON when Pronto enables "Reject for approval". Product owner, 2026-11-27: "IT harus acknowledge lagi"; add the Reject button only when the Pronto option is enabled.
+
+### Source Documents
+
+- `docs/pronto-sync.md` (Second-round acknowledge and Reject from POMON)
+- `docs/openapi.yaml` (`POST /api/pronto-queue/{orderNo}/reject`, `menuActions`, `comment`)
+- `docs/database-schema-specification.md` (`MenuActionsJson`, `Comment`, migration 034)
+- `docs/functional-specification.md` (Reject from the Immediate Action page)
+- `docs/open-questions-and-challenges.md` (What Pronto shows after "Reject for approval")
+
+### Checklist
+
+- [x] Guard: an own acknowledge blocks only while nobody acted after it in the stage (56047 pattern); reject guard (account in Next Action By, latest action not a rejection).
+- [x] Read-only probes of the Approve menu on 56047: toolbar button `name="&Approve"` (no `pop-host` before the first open), items `li.menu-nodes`, disabled items `disabled-node`; Escape closes it.
+- [x] Fix the Phase 30 menu handling found by the probes: button selector and whole-item labels (the old code would have failed every real acknowledge with nothing changed).
+- [x] Hourly read stores enabled menu items (`menuActions`) for rows waiting for IT; migration 034 (`ProntoActionQueue.MenuActionsJson`, `ProntoQueueActionRequest.Comment`), also added at startup.
+- [x] `--reject <order> --comment <reason>`: same flow as acknowledge, clicks only an enabled "Reject for approval", cancels and reports any question or new input, verifies a new reject entry. Worker runs `reject` requests.
+- [x] Backend: `POST /api/pronto-queue/{orderNo}/reject` (reason 5 to 500 characters, admin or doccon, item enabled at the last read); acknowledge refused when the last read saw it disabled.
+- [x] Page: Reject button (only when enabled), reason dialog, per-action status labels, Recent requests with action and reason.
+- [ ] Deploy (backend, frontend, pronto_sync).
+- [ ] First real acknowledge (56047) and first real reject, with the product owner watching; check the entries in Pronto.
+
+### Output
+
+IT can acknowledge again and reject from POMON, offered only when Pronto enables the item, with the reason recorded in POMON.
+
+### Challenge / Verification
+
+- Offline: 20 Python tests (second-round acknowledge allowed, double click after it blocked, reject guard, new reject entry, reject step arguments) and 11 node tests (menuActions decide which action may be requested, reason length, open request per requisition, snapshot keeps `menuActions`). Backend build, frontend `tsc` and eslint pass.
+- Live, nothing clicked (2026-11-27, `--dry-run` inside the production pronto_sync container): `--acknowledge 56047` and `--reject 56047` both reached "is enabled; checked"; the queue read recorded 56047 `[Acknowledge for approval, Reject for approval]`.
+- Not tested yet: the real clicks, and what Pronto shows after "Reject for approval".

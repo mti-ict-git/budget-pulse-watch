@@ -44,6 +44,8 @@ export interface QueueRowInput {
   priority: string | null;
   nextActionBy: QueueNextActionBy[];
   approvals: QueueApprovalEntry[];
+  /** Enabled Approve menu items read for rows waiting for IT; null when not read. */
+  menuActions: string[] | null;
   errors: string[];
 }
 
@@ -142,6 +144,9 @@ export const validateQueueSnapshot = (body: unknown): ValidationResult<QueueSnap
           comment: str(e.comment, 1000),
         }))
         .filter((e) => e.approvalUser || e.status || e.actionAt),
+      menuActions: Array.isArray(row.menuActions)
+        ? row.menuActions.map((e) => str(e, 100)).filter((e): e is string => !!e).slice(0, 20)
+        : null,
       errors: Array.isArray(row.errors) ? row.errors.map((e) => String(e).slice(0, 200)).slice(0, 10) : [],
     });
   }
@@ -209,14 +214,17 @@ export const saveQueueSnapshot = async (snapshot: QueueSnapshotInput): Promise<n
           .input('Priority', sql.NVarChar(10), r.priority)
           .input('NextActionByJson', sql.NVarChar(sql.MAX), JSON.stringify(r.nextActionBy))
           .input('ApprovalsJson', sql.NVarChar(sql.MAX), JSON.stringify(r.approvals))
+          .input('MenuActionsJson', sql.NVarChar(1000), r.menuActions === null ? null : JSON.stringify(r.menuActions))
           .input('ReadErrors', sql.NVarChar(1000), r.errors.length ? r.errors.join('; ').slice(0, 1000) : null)
           .input('CheckedAt', sql.DateTime2, snapshot.checkedAt)
           .query(
             `INSERT INTO dbo.ProntoActionQueue
                (OrderNo, Supplier, Warehouse, DueDate, RequestUser, CostCategory, ReqTotal, Currency, LocalValue,
-                Auth, ActionGroup, Buyer, StockGroup, Priority, NextActionByJson, ApprovalsJson, ReadErrors, CheckedAt)
+                Auth, ActionGroup, Buyer, StockGroup, Priority, NextActionByJson, ApprovalsJson, MenuActionsJson, ReadErrors,
+                CheckedAt)
              VALUES (@OrderNo, @Supplier, @Warehouse, @DueDate, @RequestUser, @CostCategory, @ReqTotal, @Currency, @LocalValue,
-                @Auth, @ActionGroup, @Buyer, @StockGroup, @Priority, @NextActionByJson, @ApprovalsJson, @ReadErrors, @CheckedAt)`
+                @Auth, @ActionGroup, @Buyer, @StockGroup, @Priority, @NextActionByJson, @ApprovalsJson, @MenuActionsJson,
+                @ReadErrors, @CheckedAt)`
           );
       }
     }
@@ -249,6 +257,7 @@ interface QueueDbRow {
   Priority: string | null;
   NextActionByJson: string;
   ApprovalsJson: string;
+  MenuActionsJson?: string | null;
   ReadErrors: string | null;
   CheckedAt: Date;
 }
@@ -298,6 +307,8 @@ export interface QueueItemView {
   latestAction: QueueApprovalEntry | null;
   nextActionBy: QueueNextActionBy[];
   approvals: QueueApprovalEntry[];
+  /** Enabled Pronto Approve menu items at the last read (rows waiting for IT); null when unknown. */
+  menuActions: string[] | null;
   readErrors: string | null;
   checkedAt: string;
 }
@@ -337,6 +348,7 @@ export const matchQueueRows = (rows: QueueDbRow[], matches: QueueMatchRow[], pro
       latestAction: latestApprovalAction(approvals),
       nextActionBy,
       approvals,
+      menuActions: r.MenuActionsJson ? parseJsonArray<string>(r.MenuActionsJson) : null,
       readErrors: r.ReadErrors,
       checkedAt: r.CheckedAt.toISOString(),
     };
@@ -358,7 +370,8 @@ export const loadQueue = async () => {
   const [rowsResult, matchResult, statusResult] = await Promise.all([
     executeQuery<QueueDbRow>(
       `SELECT OrderNo, Supplier, Warehouse, DueDate, RequestUser, CostCategory, ReqTotal, Currency, LocalValue, Auth,
-              ActionGroup, Buyer, StockGroup, Priority, NextActionByJson, ApprovalsJson, ReadErrors, CheckedAt
+              ActionGroup, Buyer, StockGroup, Priority, NextActionByJson, ApprovalsJson, MenuActionsJson, ReadErrors,
+              CheckedAt
          FROM dbo.ProntoActionQueue`
     ),
     executeQuery<QueueMatchRow>(
