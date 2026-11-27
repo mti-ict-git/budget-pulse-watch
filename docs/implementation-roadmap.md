@@ -1540,7 +1540,7 @@ Let IT acknowledge a requisition that comes back to MTI IT after another approve
 - [x] `--reject <order> --comment <reason>`: same flow as acknowledge, clicks only an enabled "Reject for approval", cancels and reports any question or new input, verifies a new reject entry. Worker runs `reject` requests.
 - [x] Backend: `POST /api/pronto-queue/{orderNo}/reject` (reason 5 to 500 characters, admin or doccon, item enabled at the last read); acknowledge refused when the last read saw it disabled.
 - [x] Page: Reject button (only when enabled), reason dialog, per-action status labels, Recent requests with action and reason.
-- [ ] Deploy (backend, frontend, pronto_sync).
+- [x] Deploy release `c681513` (backend, frontend, pronto_sync) to docker59, 2026-11-27 18:2x WITA.
 - [ ] First real acknowledge (56047) and first real reject, with the product owner watching; check the entries in Pronto.
 
 ### Output
@@ -1552,3 +1552,4 @@ IT can acknowledge again and reject from POMON, offered only when Pronto enables
 - Offline: 20 Python tests (second-round acknowledge allowed, double click after it blocked, reject guard, new reject entry, reject step arguments) and 11 node tests (menuActions decide which action may be requested, reason length, open request per requisition, snapshot keeps `menuActions`). Backend build, frontend `tsc` and eslint pass.
 - Live, nothing clicked (2026-11-27, `--dry-run` inside the production pronto_sync container): `--acknowledge 56047` and `--reject 56047` both reached "is enabled; checked"; the queue read recorded 56047 `[Acknowledge for approval, Reject for approval]`.
 - Not tested yet: the real clicks, and what Pronto shows after "Reject for approval".
+- Deploy check (2026-11-27): all three containers up and healthy; the first queue read after the restart stored 3 rows with menus (56047 `[Acknowledge for approval, Reject for approval]`, 42300 `[Acknowledge for approval]`); `GET /api/pronto-queue` returns `menuActions`; `POST /api/pronto-queue/56047/reject` with the worker API key returns 403; the page shows Acknowledge and Reject on 56047, and the Reject dialog keeps its button disabled until a reason is typed (opened and cancelled, nothing sent).
