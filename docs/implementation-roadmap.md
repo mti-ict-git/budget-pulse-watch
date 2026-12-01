@@ -1574,7 +1574,7 @@ Make the dashboard PRF numbers and Recent PRFs match the Pronto statuses. Produc
 - [x] `PRF.StatusChangedAt` (migration 035, also at startup) set by `PRFModel.update` and the OneDrive sync; backfill estimate; `GET /api/reports/recent-status-changes`.
 - [x] `statusGroup` filter on the PRF list APIs; PRF Monitoring reads `statusGroup` and `year` from the URL and offers the groups in its Status filter.
 - [x] Dashboard page: pipeline, Budget utilization and Immediate Action cards, Recent PRFs with the Pronto status and next approver, "over budget" alert wording, last Pronto sync time.
-- [ ] Deploy and check the page against PRF Monitoring.
+- [x] Deploy and check the page against PRF Monitoring. Deployed 2026-11-28 (backend then frontend; migration 035 added and backfilled `StatusChangedAt` for all 489 PRFs, index created). Checked 2026-12-01 in the browser: pipeline, cards, Recent PRFs and last sync line render; clicking "Waiting approval" opens `/prf?statusGroup=waiting_approval&year=2026` with 11 rows (10 "Req. Approval Reqd", 1 "PO Approval required"); dashboard group counts equal the filtered list totals for every group (waiting 11, approved 4, on order 23, completed 164, cancelled 8, unknown 2).
 - [ ] Correct the damaged status values (see open questions).
 
 ### Output
