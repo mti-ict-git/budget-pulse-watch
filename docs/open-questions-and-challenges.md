@@ -178,3 +178,7 @@ The product owner asked whether the hourly queue read (Phase 29) can run in its 
 ## What Pronto shows after "Reject for approval" (2026-11-27)
 
 Not seen yet. Pronto may ask for a reason or a confirmation. The worker cancels any question or new input field and reports its text as `unverified`, so the first real reject is also the probe. If Pronto asks for a reason, the next step is to type the POMON reason into it (decision needed: the reason length Pronto accepts, and whether the POMON reason should be used as is).
+
+## Damaged PRF status values (2026-11-27)
+
+12 PRFs hold a status like `Updated:19333` or `Updated:DOMTU010017` (10 with budget year 2025, 2 with 2026: 39906, 39908) and one holds `Intansit`. They look like text written into the status by an old import (UpdatedAt clusters on 2026-02-11, 2026-03-30/31 and 2026-11-16). The dashboard counts them as "Unknown status" and `Intansit` as On order. Open: correct them from Pronto (a sync run for those PRFs, or a manual fix) and find which import wrote them.

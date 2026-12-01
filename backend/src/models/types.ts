@@ -100,6 +100,8 @@ export interface PRFQueryParams {
   Limit?: number;
   Year?: number;
   Status?: string;
+  /** Status group (see utils/prfStatusGroups.ts), e.g. waiting_approval. */
+  StatusGroup?: string;
   Department?: string;
   Priority?: string;
   RequestorID?: number;

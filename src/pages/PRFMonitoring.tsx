@@ -49,6 +49,7 @@ import { useAuth } from "@/contexts/AuthContext";
 import { ApprovalStatusPopover } from "@/components/prf/ApprovalStatusPopover";
 import { BulkRescanDialog, BULK_RESCAN_LIMIT } from "@/components/prf/BulkRescanDialog";
 import { useLocation } from "react-router-dom";
+import { STATUS_GROUPS, STATUS_GROUP_LABEL, isStatusGroup } from "@/lib/prfStatusGroups";
 
 import type { PRFItem } from '@/types/prfItem';
 import { PRFItemsPanel } from '@/components/prf/PRFItemsPanel';
@@ -362,7 +363,8 @@ export default function PRFMonitoring() {
         limit: pagination.limit.toString(),
         ...(committedSearchTerm && !isListSearch && { search: committedSearchTerm }),
         ...(isListSearch && { searchList: listTokens.join(',') }),
-        ...(statusFilter !== 'all' && { status: statusFilter }),
+        ...(statusFilter.startsWith('group:') && { statusGroup: statusFilter.slice(6) }),
+        ...(statusFilter !== 'all' && !statusFilter.startsWith('group:') && { status: statusFilter }),
         ...(departmentFilter !== 'all' && { department: departmentFilter }),
         ...(priorityFilter !== 'all' && { priority: priorityFilter }),
         ...(yearFilter !== 'all' && { year: yearFilter }),
@@ -687,6 +689,14 @@ export default function PRFMonitoring() {
     const search = params.get('search');
     if (search && search.trim().length > 0) {
       setSearchTerm(search.trim());
+      setPagination(prev => ({ ...prev, page: 1 }));
+    }
+    // From the dashboard pipeline: /prf?statusGroup=waiting_approval&year=2026
+    const statusGroup = params.get('statusGroup');
+    if (isStatusGroup(statusGroup)) {
+      setStatusFilter(`group:${statusGroup}`);
+      const year = params.get('year');
+      if (year && /^\d{4}$/.test(year)) setYearFilter(year);
       setPagination(prev => ({ ...prev, page: 1 }));
     }
   }, [location.search]);
@@ -1169,11 +1179,16 @@ export default function PRFMonitoring() {
                 </div>
               </div>
               <Select value={statusFilter} onValueChange={(value) => { setStatusFilter(value); setPagination(prev => ({ ...prev, page: 1 })); }}>
-                <SelectTrigger aria-label="Filter by status" className="w-[180px]">
+                <SelectTrigger aria-label="Filter by status" className="w-[220px]">
                   <SelectValue placeholder="Status" />
                 </SelectTrigger>
                 <SelectContent>
                   <SelectItem value="all">All Status</SelectItem>
+                  {STATUS_GROUPS.map((group) => (
+                    <SelectItem key={group} value={`group:${group}`}>
+                      Group: {STATUS_GROUP_LABEL[group]}
+                    </SelectItem>
+                  ))}
                   {availableStatusValues.map((status) => (
                     <SelectItem key={status} value={status}>
                       {status}

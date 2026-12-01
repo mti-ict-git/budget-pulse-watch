@@ -1,45 +1,45 @@
 import { useCallback, useEffect, useState } from "react";
 import { MetricCard } from "@/components/dashboard/MetricCard";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Progress } from "@/components/ui/progress";
 import {
   FileText,
-  CheckCircle,
-  Clock,
   TrendingUp,
+  Clock,
   AlertTriangle,
   DollarSign,
+  ListChecks,
   RefreshCw
 } from "lucide-react";
+import { StatusPipeline } from "@/components/dashboard/StatusPipeline";
+import { STATUS_GROUP_BADGE, statusGroupOf, type StatusGroup } from "@/lib/prfStatusGroups";
 import { useNavigate } from "react-router-dom";
 import { cn } from "@/lib/utils";
 import { authService } from "@/services/authService";
 import { budgetService, type DashboardMetrics } from "@/services/budgetService";
 
 interface RecentPRFItem {
-  id: string;
-  submitter: string;
-  amount: number;
-  status: string;
-  category: string;
-}
-
-interface RecentPRFApiRow {
-  PRFID?: number;
-  PRFNo?: string;
-  SubmitBy?: string;
-  RequestorName?: string;
-  RequestedAmount?: number;
-  Amount?: number;
-  Status?: string;
-  PurchaseCostCode?: string;
+  prfId: number;
+  prfNo: string | null;
+  status: string | null;
+  statusChangedAt: string | null;
+  submitBy: string | null;
+  amount: number | null;
+  currency: string | null;
+  costCode: string | null;
+  nextActionBy: string[];
 }
 
 interface RecentPRFApiResponse {
   success: boolean;
-  data: RecentPRFApiRow[];
+  data?: RecentPRFItem[];
+  message?: string;
+}
+
+interface QueueCounts {
+  itAction: number;
+  rejected: number;
 }
 
 interface AlertHighUtilizationBudget {
@@ -98,19 +98,23 @@ interface BudgetSummaryResponse {
   message?: string;
 }
 
-const getStatusBadge = (status: string) => {
-  const normalizedStatus = status.trim().toLowerCase();
-  if (normalizedStatus.includes("approved") || normalizedStatus.includes("complete")) {
-    return <Badge variant="default">Approved</Badge>;
-  }
-  if (normalizedStatus.includes("over") && normalizedStatus.includes("budget")) {
-    return <Badge variant="destructive">Over Budget</Badge>;
-  }
-  if (normalizedStatus.includes("reject") || normalizedStatus.includes("cancel") || normalizedStatus.includes("denied")) {
-    return <Badge variant="destructive">Rejected</Badge>;
-  }
-  return <Badge variant="secondary">Pending</Badge>;
+const StatusBadge = ({ status }: { status: string | null }) => {
+  const text = (status || "").trim() || "No status";
+  return (
+    <span className={cn("inline-block whitespace-nowrap rounded-md px-2 py-0.5 text-xs font-medium", STATUS_GROUP_BADGE[statusGroupOf(status)])}>
+      {text}
+    </span>
+  );
 };
+
+const formatShortDate = (iso: string | null): string => {
+  if (!iso) return "-";
+  const d = new Date(iso);
+  return Number.isNaN(d.getTime()) ? "-" : d.toLocaleDateString("en-GB", { day: "2-digit", month: "short" });
+};
+
+const formatDateTime = (iso: string | null | undefined): string =>
+  iso ? new Date(iso).toLocaleString("en-GB", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" }) : "never";
 
 const formatCurrency = (amount: number) => {
   return new Intl.NumberFormat('id-ID', {
@@ -132,6 +136,7 @@ export default function Dashboard() {
   const [recentPRFs, setRecentPRFs] = useState<RecentPRFItem[]>([]);
   const [recentPRFsLoading, setRecentPRFsLoading] = useState<boolean>(false);
   const [recentPRFsError, setRecentPRFsError] = useState<string | null>(null);
+  const [queueCounts, setQueueCounts] = useState<QueueCounts | null>(null);
   const [highUtilizationBudgets, setHighUtilizationBudgets] = useState<AlertHighUtilizationBudget[]>([]);
   const [overBudgetPRFs, setOverBudgetPRFs] = useState<AlertOverBudgetPRF[]>([]);
   const [pendingApprovals, setPendingApprovals] = useState<AlertPendingApproval[]>([]);
@@ -142,30 +147,30 @@ export default function Dashboard() {
     setRecentPRFsLoading(true);
     setRecentPRFsError(null);
     try {
-      const response = await fetch("/api/prfs?page=1&limit=5", {
+      const response = await fetch("/api/reports/recent-status-changes?limit=5", {
         headers: authService.getAuthHeaders(),
       });
-
       const result: RecentPRFApiResponse = await response.json();
-
-      if (!response.ok || !result.success) {
-        throw new Error("Failed to fetch recent PRFs");
+      if (!response.ok || !result.success || !Array.isArray(result.data)) {
+        throw new Error(result.message || "Failed to fetch recent PRFs");
       }
-
-      const transformed = result.data.map((prf) => ({
-        id: prf.PRFNo ?? (typeof prf.PRFID === "number" ? `PRF-${prf.PRFID}` : "-"),
-        submitter: prf.SubmitBy ?? prf.RequestorName ?? "-",
-        amount: prf.RequestedAmount ?? prf.Amount ?? 0,
-        status: prf.Status ?? "pending",
-        category: prf.PurchaseCostCode ?? "-",
-      }));
-
-      setRecentPRFs(transformed);
+      setRecentPRFs(result.data);
     } catch (error) {
       setRecentPRFs([]);
       setRecentPRFsError(error instanceof Error ? error.message : "Failed to fetch recent PRFs");
     } finally {
       setRecentPRFsLoading(false);
+    }
+  }, []);
+
+  const fetchQueueCounts = useCallback(async () => {
+    try {
+      const response = await fetch("/api/pronto-queue", { headers: authService.getAuthHeaders() });
+      const result = await response.json();
+      if (!response.ok || !result.success) throw new Error("queue");
+      setQueueCounts({ itAction: result.data.counts.itAction ?? 0, rejected: result.data.counts.rejected ?? 0 });
+    } catch {
+      setQueueCounts(null);
     }
   }, []);
 
@@ -235,38 +240,31 @@ export default function Dashboard() {
     fetchDashboardMetrics();
     fetchBudgetSummary();
     fetchAlerts();
-  }, [fetchRecentPRFs, fetchDashboardMetrics, fetchBudgetSummary, fetchAlerts]);
+    fetchQueueCounts();
+  }, [fetchRecentPRFs, fetchDashboardMetrics, fetchBudgetSummary, fetchAlerts, fetchQueueCounts]);
+
+  const openStatusGroup = (group: StatusGroup) => navigate(`/prf?statusGroup=${group}&year=${currentYear}`);
+  const overBudgetLines = highUtilizationBudgets.filter((b) => Number(b.UtilizationPercentage) >= 100).length;
+  const sync = dashboardMetrics?.prontoSync;
 
   const metrics = [
     {
-      title: `Total PRFs (${currentYear})`,
-      value: dashboardMetrics ? dashboardMetrics.prfs.totalPRFs : "—",
-      change: dashboardMetrics ? `${dashboardMetrics.prfs.rejectedPRFs} rejected` : "Awaiting data",
-      changeType: ((dashboardMetrics?.prfs.rejectedPRFs ?? 0) > 0 ? "negative" as const : "neutral" as const),
-      icon: FileText
-    },
-    {
-      title: "Approved PRFs",
-      value: dashboardMetrics ? dashboardMetrics.prfs.approvedPRFs : "—",
-      change: dashboardMetrics
-        ? `${dashboardMetrics.prfs.totalPRFs > 0 ? Math.round((dashboardMetrics.prfs.approvedPRFs / dashboardMetrics.prfs.totalPRFs) * 100) : 0}% approval rate`
-        : "-",
-      changeType: "positive" as const,
-      icon: CheckCircle
-    },
-    {
-      title: "Pending PRFs",
-      value: dashboardMetrics ? dashboardMetrics.prfs.pendingPRFs : "—",
-      change: `${overBudgetPRFs.length} over budget`,
-      changeType: (overBudgetPRFs.length > 0 ? "negative" as const : "neutral" as const),
-      icon: Clock
-    },
-    {
       title: "Budget Utilization",
       value: dashboardMetrics ? `${Math.round(Number(dashboardMetrics.budget.overallUtilization))}%` : "—",
-      change: dashboardMetrics ? `Remaining ${formatCurrency(Number(dashboardMetrics.budget.totalRemaining))}` : "Awaiting data",
-      changeType: "neutral" as const,
-      icon: TrendingUp
+      change: dashboardMetrics
+        ? `Remaining ${formatCurrency(Number(dashboardMetrics.budget.totalRemaining))}${overBudgetLines > 0 ? ` · ${overBudgetLines} line${overBudgetLines === 1 ? "" : "s"} over budget` : ""}`
+        : "Awaiting data",
+      changeType: (overBudgetLines > 0 ? "negative" as const : "neutral" as const),
+      icon: TrendingUp,
+      onClick: () => navigate("/budget"),
+    },
+    {
+      title: "Immediate Action (Pronto)",
+      value: queueCounts ? `${queueCounts.itAction} needs IT` : "—",
+      change: queueCounts ? `${queueCounts.rejected} rejected` : "Not available",
+      changeType: ((queueCounts?.rejected ?? 0) > 0 ? "negative" as const : "neutral" as const),
+      icon: ListChecks,
+      onClick: () => navigate("/immediate-action"),
     }
   ];
 
@@ -279,16 +277,27 @@ export default function Dashboard() {
         <p className="text-muted-foreground">
           Monitor your purchase orders and budget utilization
         </p>
-        <Button variant="outline" className="merdeka-dashboard-refresh" disabled={dashboardLoading || budgetSummaryLoading || recentPRFsLoading || alertsLoading} onClick={() => { void fetchDashboardMetrics(); void fetchBudgetSummary(); void fetchRecentPRFs(); void fetchAlerts(); }}><RefreshCw className={cn("h-4 w-4", dashboardLoading && "animate-spin")} />Refresh dashboard</Button>
+        {sync && (
+          <p className={cn("text-xs", sync.lastExitCode && sync.lastExitCode !== 0 ? "text-destructive" : "text-muted-foreground")}>
+            Last Pronto sync: {formatDateTime(sync.lastFinishedAt)}
+            {sync.lastExitCode && sync.lastExitCode !== 0 ? " (failed; data is from the last successful sync)" : ""}
+          </p>
+        )}
+        <Button variant="outline" className="merdeka-dashboard-refresh" disabled={dashboardLoading || budgetSummaryLoading || recentPRFsLoading || alertsLoading} onClick={() => { void fetchDashboardMetrics(); void fetchBudgetSummary(); void fetchRecentPRFs(); void fetchAlerts(); void fetchQueueCounts(); }}><RefreshCw className={cn("h-4 w-4", dashboardLoading && "animate-spin")} />Refresh dashboard</Button>
         {dashboardError && (
           <p role="alert" className="text-sm text-destructive mt-2">{dashboardError}</p>
         )}
       </div>
 
+      {/* PRF status pipeline */}
+      <StatusPipeline year={currentYear} groups={dashboardMetrics?.prfs.statusGroups ?? null} onOpen={openStatusGroup} />
+
       {/* Metrics Cards */}
-      <div className="merdeka-summary-grid grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6">
-        {metrics.map((metric, index) => (
-          <MetricCard key={metric.title} {...metric} className={`merdeka-tone-${["blue", "green", "amber", "violet"][index]}`} />
+      <div className="merdeka-summary-grid grid grid-cols-1 md:grid-cols-2 gap-6">
+        {metrics.map(({ onClick, ...metric }, index) => (
+          <button key={metric.title} type="button" onClick={onClick} className="rounded-xl text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+            <MetricCard {...metric} className={cn("h-full transition-colors hover:bg-muted/30", `merdeka-tone-${["violet", "amber"][index]}`)} />
+          </button>
         ))}
       </div>
 
@@ -362,6 +371,7 @@ export default function Dashboard() {
               <FileText className="h-5 w-5 text-primary" />
               Recent PRFs
             </CardTitle>
+            <p className="text-xs text-muted-foreground">Latest status changes, as synced from Pronto</p>
           </CardHeader>
           <CardContent>
             <div className="space-y-4">
@@ -373,18 +383,24 @@ export default function Dashboard() {
                 <p className="text-sm text-muted-foreground">No recent PRFs available.</p>
               ) : (
                 recentPRFs.map((prf) => (
-                  <div key={prf.id} className="merdeka-recent-row flex items-center justify-between p-3 border border-border rounded-lg">
-                    <div className="space-y-1">
-                      <p className="font-medium text-sm">{prf.id}</p>
-                      <p className="text-xs text-muted-foreground">
-                        {prf.submitter} • {prf.category}
+                  <button
+                    key={prf.prfId}
+                    type="button"
+                    onClick={() => prf.prfNo && navigate(`/prf?search=${encodeURIComponent(prf.prfNo)}`)}
+                    className="merdeka-recent-row flex w-full items-center justify-between gap-3 rounded-lg border border-border p-3 text-left hover:bg-muted/40"
+                  >
+                    <div className="min-w-0 space-y-1">
+                      <p className="font-medium text-sm">{prf.prfNo || `PRF ${prf.prfId}`}</p>
+                      <p className="truncate text-xs text-muted-foreground">
+                        {prf.submitBy || "-"} · changed {formatShortDate(prf.statusChangedAt)}
+                        {prf.nextActionBy.length > 0 ? ` · next: ${prf.nextActionBy.slice(0, 2).join(", ")}${prf.nextActionBy.length > 2 ? ` +${prf.nextActionBy.length - 2}` : ""}` : ""}
                       </p>
                     </div>
-                    <div className="text-right space-y-1">
-                      <p className="font-medium text-sm">{formatCurrency(prf.amount)}</p>
-                      {getStatusBadge(prf.status)}
+                    <div className="shrink-0 space-y-1 text-right">
+                      <p className="font-medium text-sm">{prf.amount === null ? "-" : formatCurrency(prf.amount)}</p>
+                      <StatusBadge status={prf.status} />
                     </div>
-                  </div>
+                  </button>
                 ))
               )}
             </div>
@@ -421,7 +437,7 @@ export default function Dashboard() {
                   >
                     <AlertTriangle className="h-4 w-4 text-warning flex-shrink-0" />
                     <div>
-                      <p className="font-medium text-sm">{alert.COAName} near limit</p>
+                      <p className="font-medium text-sm">{alert.COAName} {Number(alert.UtilizationPercentage) >= 100 ? "over budget" : "near limit"}</p>
                       <p className="text-xs text-muted-foreground">
                         {Math.round(Number(alert.UtilizationPercentage))}% utilized - Remaining {formatCurrency(Math.max(Number(alert.AllocatedAmount) - Number(alert.UtilizedAmount), 0))}
                       </p>

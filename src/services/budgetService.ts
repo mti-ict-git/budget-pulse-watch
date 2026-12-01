@@ -165,6 +165,13 @@ export interface DashboardMetrics {
     approvedPRFs: number;
     pendingPRFs: number;
     rejectedPRFs: number;
+    /** Counts by status group, submit year (same rule as the PRF Monitoring year filter). */
+    statusGroups?: Record<"waiting_approval" | "approved" | "on_order" | "completed" | "cancelled" | "unknown", number>;
+  };
+  prontoSync?: {
+    lastFinishedAt: string | null;
+    lastExitCode: number | null;
+    lastError: string | null;
   };
   expenseBreakdown: {
     expenseType: string;

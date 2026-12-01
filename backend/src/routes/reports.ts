@@ -1,6 +1,8 @@
 import express from 'express';
 import { asyncHandler } from '../middleware/errorHandler';
 import { authenticateToken, requireContentManager } from '../middleware/auth';
+import { STATUS_GROUPS, StatusGroup, statusGroupSql } from '../utils/prfStatusGroups';
+import { PRFModel } from '../models/PRF';
 
 const router = express.Router();
 const allocatedAmountToIdrExpr = `
@@ -203,21 +205,19 @@ router.get('/dashboard', asyncHandler(async (req, res) => {
     `;
     
     // Get PRF metrics
+    // PRF counts by status group. The year is the submit year, the same rule as the PRF Monitoring
+    // year filter, so a pipeline number and the filtered list it opens always agree.
     const prfQuery = `
-      WITH PRFMetrics AS (
-        SELECT
-          LOWER(LTRIM(RTRIM(COALESCE(p.Status, '')))) AS NormalizedStatus
-        FROM PRF p
-        WHERE ${prfFiscalYearExpr} = @FiscalYear
-      )
-      SELECT 
-        COUNT(*) as TotalPRFs,
-        COUNT(CASE WHEN NormalizedStatus LIKE '%approved%' OR NormalizedStatus LIKE '%complete%' THEN 1 END) as ApprovedPRFs,
-        COUNT(CASE WHEN NormalizedStatus LIKE '%pending%' OR NormalizedStatus LIKE '%review%' OR NormalizedStatus LIKE '%process%' THEN 1 END) as PendingPRFs,
-        COUNT(CASE WHEN NormalizedStatus LIKE '%reject%' OR NormalizedStatus LIKE '%denied%' OR NormalizedStatus LIKE '%cancel%' THEN 1 END) as RejectedPRFs
-      FROM PRFMetrics
+      SELECT ${statusGroupSql('p.Status')} AS StatusGroup, COUNT(*) AS N
+      FROM PRF p
+      WHERE YEAR(COALESCE(p.DateSubmit, p.RequestDate)) = @FiscalYear
+      GROUP BY ${statusGroupSql('p.Status')}
     `;
-    
+    const syncQuery = `
+      SELECT TOP 1 ProntoSyncLastRunFinishedAt, ProntoSyncLastRunExitCode, ProntoSyncLastRunError
+      FROM dbo.AppSettings ORDER BY SettingsID
+    `;
+
     // Get CAPEX/OPEX breakdown
     const expenseTypeQuery = `
       WITH AnnualBudgetByCoa AS (
@@ -279,14 +279,20 @@ router.get('/dashboard', asyncHandler(async (req, res) => {
       GROUP BY bb.ExpenseType
     `;
     
-    const [budgetResult, prfResult, expenseTypeResult] = await Promise.all([
+    const [budgetResult, prfResult, expenseTypeResult, syncResult] = await Promise.all([
       executeQuery(budgetQuery, params),
-      executeQuery(prfQuery, params),
-      executeQuery(expenseTypeQuery, params)
+      executeQuery<{ StatusGroup: StatusGroup; N: number }>(prfQuery, params),
+      executeQuery(expenseTypeQuery, params),
+      executeQuery<{ ProntoSyncLastRunFinishedAt: Date | null; ProntoSyncLastRunExitCode: number | null; ProntoSyncLastRunError: string | null }>(syncQuery)
     ]);
     
     const budgetMetrics = (budgetResult.recordset?.[0] || {}) as Record<string, unknown>;
-    const prfMetrics = (prfResult.recordset?.[0] || {}) as Record<string, unknown>;
+    const statusGroups = Object.fromEntries(STATUS_GROUPS.map((g) => [g, 0])) as Record<StatusGroup, number>;
+    for (const row of prfResult.recordset || []) {
+      if (row.StatusGroup in statusGroups) statusGroups[row.StatusGroup] = Number(row.N) || 0;
+    }
+    const totalPRFs = STATUS_GROUPS.reduce((sum, g) => sum + statusGroups[g], 0);
+    const sync = syncResult.recordset?.[0];
     const expenseBreakdown = (expenseTypeResult.recordset || []) as Record<string, unknown>[];
     
     res.json({
@@ -303,10 +309,16 @@ router.get('/dashboard', asyncHandler(async (req, res) => {
           overBudgetCount: budgetMetrics['OverBudgetCount'] || 0
         },
         prfs: {
-          totalPRFs: prfMetrics['TotalPRFs'] || 0,
-          approvedPRFs: prfMetrics['ApprovedPRFs'] || 0,
-          pendingPRFs: prfMetrics['PendingPRFs'] || 0,
-          rejectedPRFs: prfMetrics['RejectedPRFs'] || 0
+          totalPRFs,
+          approvedPRFs: statusGroups.approved + statusGroups.on_order + statusGroups.completed,
+          pendingPRFs: statusGroups.waiting_approval,
+          rejectedPRFs: statusGroups.cancelled,
+          statusGroups
+        },
+        prontoSync: {
+          lastFinishedAt: sync?.ProntoSyncLastRunFinishedAt ? new Date(sync.ProntoSyncLastRunFinishedAt).toISOString() : null,
+          lastExitCode: sync?.ProntoSyncLastRunExitCode ?? null,
+          lastError: sync?.ProntoSyncLastRunError ?? null
         },
         expenseBreakdown: expenseBreakdown.map((item: Record<string, unknown>) => ({
           expenseType: item['ExpenseType'],
@@ -327,6 +339,44 @@ router.get('/dashboard', asyncHandler(async (req, res) => {
       error: error instanceof Error ? error.message : 'Unknown error'
     });
   }
+}));
+
+/**
+ * @route   GET /api/reports/recent-status-changes
+ * @desc    PRFs whose status changed most recently (dashboard "Recent PRFs")
+ * @access  Private
+ */
+router.get('/recent-status-changes', authenticateToken, asyncHandler(async (req, res) => {
+  const { executeQuery } = await import('../config/database');
+  const limit = Math.min(Math.max(parseInt(String(req.query.limit ?? '5'), 10) || 5, 1), 20);
+  const result = await executeQuery<{
+    PRFID: number; PRFNo: string | null; Status: string | null; StatusChangedAt: Date | null; SubmitBy: string | null;
+    RequestedAmount: number | null; CurrencyCode: string | null; PurchaseCostCode: string | null; DateSubmit: Date | null;
+  }>(
+    `SELECT TOP (@Limit) p.PRFID, p.PRFNo, p.Status, p.StatusChangedAt, p.SubmitBy, p.RequestedAmount, p.CurrencyCode,
+            p.PurchaseCostCode, p.DateSubmit
+       FROM PRF p
+      WHERE p.StatusChangedAt IS NOT NULL
+      ORDER BY p.StatusChangedAt DESC, p.PRFID DESC`,
+    { Limit: limit }
+  );
+  const rows = result.recordset || [];
+  const pending = await PRFModel.getPendingApprovers(rows.map((r) => r.PRFID));
+  res.json({
+    success: true,
+    data: rows.map((r) => ({
+      prfId: r.PRFID,
+      prfNo: r.PRFNo,
+      status: r.Status,
+      statusChangedAt: r.StatusChangedAt ? new Date(r.StatusChangedAt).toISOString() : null,
+      submitBy: r.SubmitBy,
+      amount: r.RequestedAmount === null ? null : Number(r.RequestedAmount),
+      currency: r.CurrencyCode,
+      costCode: r.PurchaseCostCode,
+      dateSubmit: r.DateSubmit ? new Date(r.DateSubmit).toISOString() : null,
+      nextActionBy: pending.get(r.PRFID) ?? [],
+    })),
+  });
 }));
 
 /**
