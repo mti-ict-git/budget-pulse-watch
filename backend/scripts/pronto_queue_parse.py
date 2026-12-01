@@ -160,16 +160,9 @@ def it_display_name(next_action_by: Sequence[Dict[str, str]], pronto_user: str) 
     return ""
 
 
-def acknowledge_blocker(
+def _base_blocker(
     approvals: Sequence[Dict[str, object]], next_action_by: Sequence[Dict[str, str]], pronto_user: str
 ) -> Optional[str]:
-    """Why an acknowledge must not be done now, or None when it may.
-
-    - Next Action By must list the queue account (fresh read, not the stored snapshot).
-    - The latest dated Approval Status entry must not be a rejection.
-    - The account must not have acknowledged already in the current stage (after the latest
-      "New Order" or "Re-Approved"), so a retry or a double click never acknowledges twice.
-    """
     name = it_display_name(next_action_by, pronto_user)
     if not name:
         return f"Next Action By does not list {pronto_user or 'the IT account'}"
@@ -177,13 +170,63 @@ def acknowledge_blocker(
     if dated and "reject" in str(dated[-1].get("status") or "").lower():
         latest = dated[-1]
         return f"the latest action is {latest.get('status')} by {latest.get('approval_user')}"
+    return None
+
+
+def acknowledge_blocker(
+    approvals: Sequence[Dict[str, object]], next_action_by: Sequence[Dict[str, str]], pronto_user: str
+) -> Optional[str]:
+    """Why an acknowledge must not be done now, or None when it may.
+
+    - Next Action By must list the queue account (fresh read, not the stored snapshot).
+    - The latest dated Approval Status entry must not be a rejection.
+    - The account's own acknowledge must not be the last thing that happened in the current stage
+      (after the latest "New Order" or "Re-Approved"): a retry or a double click never acknowledges
+      twice. When someone else acted after it (e.g. 56047: MTI IT acknowledged, then Zorro Zhao
+      acknowledged and the requisition came back to MTI IT), a new acknowledge is expected.
+    """
+    blocker = _base_blocker(approvals, next_action_by, pronto_user)
+    if blocker:
+        return blocker
+    name = it_display_name(next_action_by, pronto_user)
+    dated = _dated(approvals)
     start = 0
     for i, a in enumerate(dated):
         if str(a.get("status") or "").strip().lower() in _STAGE_START:
             start = i
-    for a in dated[start:]:
+    stage = dated[start:]
+    last_own = None
+    for i, a in enumerate(stage):
         if a.get("approval_user") == name and "acknowledge" in str(a.get("status") or "").lower():
-            return f"{name} already acknowledged at {a.get('action_at_raw') or a.get('action_at')}"
+            last_own = i
+    if last_own is not None and not any(a.get("approval_user") != name for a in stage[last_own + 1 :]):
+        a = stage[last_own]
+        return f"{name} already acknowledged at {a.get('action_at_raw') or a.get('action_at')} and nobody acted after that"
+    return None
+
+
+def reject_blocker(
+    approvals: Sequence[Dict[str, object]], next_action_by: Sequence[Dict[str, str]], pronto_user: str
+) -> Optional[str]:
+    """Why a "Reject for approval" must not be done now, or None when it may: Next Action By must
+    list the queue account and the latest action must not already be a rejection."""
+    return _base_blocker(approvals, next_action_by, pronto_user)
+
+
+def new_entry(
+    before: Sequence[Dict[str, object]], after: Sequence[Dict[str, object]], it_name: str, word: str
+) -> Optional[Dict[str, object]]:
+    """The entry by `it_name` whose status contains `word` and that is newer than everything in
+    `before`, if any."""
+    dated_before = _dated(before)
+    floor = str(dated_before[-1].get("action_at")) if dated_before else ""
+    for a in reversed(_dated(after)):
+        if (
+            a.get("approval_user") == it_name
+            and word in str(a.get("status") or "").lower()
+            and str(a.get("action_at")) > floor
+        ):
+            return a
     return None
 
 
@@ -191,13 +234,4 @@ def new_acknowledge(
     before: Sequence[Dict[str, object]], after: Sequence[Dict[str, object]], it_name: str
 ) -> Optional[Dict[str, object]]:
     """The acknowledge entry by `it_name` that is newer than everything in `before`, if any."""
-    dated_before = _dated(before)
-    floor = str(dated_before[-1].get("action_at")) if dated_before else ""
-    for a in reversed(_dated(after)):
-        if (
-            a.get("approval_user") == it_name
-            and "acknowledge" in str(a.get("status") or "").lower()
-            and str(a.get("action_at")) > floor
-        ):
-            return a
-    return None
+    return new_entry(before, after, it_name, "acknowledge")

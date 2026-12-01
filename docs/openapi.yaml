@@ -86,7 +86,11 @@ components:
       properties:
         id: { type: integer }
         orderNo: { type: string }
-        action: { type: string, example: acknowledge }
+        action: { type: string, enum: [acknowledge, reject], example: acknowledge }
+        comment:
+          type: string
+          nullable: true
+          description: Reason entered in POMON for a reject request (kept in POMON, not typed into Pronto).
         prfId: { type: integer, nullable: true }
         requestedBy: { type: string, nullable: true }
         requestedAt: { type: string, format: date-time }
@@ -95,7 +99,7 @@ components:
           enum: [pending, running, done, skipped, failed, unverified]
           description: >
             skipped: a check in Pronto said no. failed: stopped before the menu click, nothing changed.
-            unverified: the menu item was clicked but the new Acknowledge entry was not confirmed.
+            unverified: the menu item was clicked but the new Acknowledge / Rejected entry was not confirmed.
         message: { type: string, nullable: true }
         startedAt: { type: string, format: date-time, nullable: true }
         finishedAt: { type: string, format: date-time, nullable: true }
@@ -137,6 +141,15 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/ProntoQueueApprovalEntry'
+        menuActions:
+          type: array
+          nullable: true
+          items: { type: string }
+          example: [Acknowledge for approval, Reject for approval]
+          description: >
+            Enabled items of the PO M094 Approve menu at the last read, for rows that wait for IT;
+            null when the menu was not read. The page offers Reject only when it lists
+            "Reject for approval", and hides Acknowledge when it is known and lacks it.
         readErrors: { type: string, nullable: true }
         checkedAt: { type: string, format: date-time }
     ProntoApprovalEntry:
@@ -3049,6 +3062,12 @@ paths:
                         maxItems: 300
                         items:
                           $ref: '#/components/schemas/ProntoQueueApprovalEntry'
+                      menuActions:
+                        type: array
+                        nullable: true
+                        maxItems: 20
+                        items: { type: string, maxLength: 100 }
+                        description: Enabled Approve menu items (rows waiting for the queue account); omit or null when not read.
                       errors:
                         type: array
                         maxItems: 10
@@ -3088,9 +3107,12 @@ paths:
         Phase 30. Queues "Acknowledge for approval" (PO M094 > Approve) for a requisition that the
         stored queue shows as `it_action`. Only a signed-in admin or doccon can ask; API keys are
         refused. The worker re-reads Pronto before it clicks anything and skips the request when Next
-        Action By no longer lists the queue account, the latest action is a rejection, or that account
-        already acknowledged in the current stage (after the latest New Order or Re-Approved). Pronto
-        records the acknowledge under the worker's account (itmt); POMON records who asked.
+        Action By no longer lists the queue account, the latest action is a rejection, or that account's
+        own acknowledge is the last action in the current stage (after the latest New Order or
+        Re-Approved; an acknowledge by someone else after it allows a new one, Phase 31). When the last
+        read saw the Approve menu without an enabled "Acknowledge for approval", the request is refused
+        with 409. Pronto records the acknowledge under the worker's account (itmt); POMON records who
+        asked.
       tags: [Pronto]
       security:
         - bearerAuth: []
@@ -3121,10 +3143,62 @@ paths:
         '404':
           description: The order is not in the Immediate Action queue for POMON PRFs
         '409':
-          description: The order is not waiting for IT (rejected or waiting for someone else), or a request is already queued
+          description: The order is not waiting for IT (rejected or waiting for someone else), Pronto did not enable the item at the last read, or a request is already queued
+  /api/pronto-queue/{orderNo}/reject:
+    post:
+      summary: Ask the Pronto worker to reject a requisition for approval
+      description: >
+        Phase 31. Queues "Reject for approval" (PO M094 > Approve) for a requisition that the stored
+        queue shows as `it_action` and whose last read showed "Reject for approval" enabled. A reason
+        of 5 to 500 characters is required; it is stored with the request and shown in POMON, not
+        typed into Pronto. Only a signed-in admin or doccon can ask; API keys are refused. The worker
+        re-reads Pronto and skips the request when Next Action By no longer lists the queue account or
+        the latest action is already a rejection; it fails without clicking when the item is not
+        enabled. If Pronto shows a question or an input prompt after the click, the worker cancels it
+        and reports it (unverified).
+      tags: [Pronto]
+      security:
+        - bearerAuth: []
+      parameters:
+        - in: path
+          name: orderNo
+          required: true
+          schema:
+            type: string
+            pattern: '^\d+$'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [reason]
+              properties:
+                reason: { type: string, minLength: 5, maxLength: 500 }
+      responses:
+        '201':
+          description: Request queued
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success: { type: boolean }
+                  data:
+                    $ref: '#/components/schemas/ProntoQueueActionRequest'
+        '400':
+          description: orderNo is not numeric, or the reason is missing or not 5 to 500 characters
+        '401':
+          description: Authentication required
+        '403':
+          description: Admin or doccon required, or the caller is an API key
+        '404':
+          description: The order is not in the Immediate Action queue for POMON PRFs
+        '409':
+          description: The order is not waiting for IT, Pronto did not enable "Reject for approval" at the last read, or a request is already queued
   /api/pronto-queue/actions/claim:
     post:
-      summary: Claim the oldest pending acknowledge request (Pronto worker)
+      summary: Claim the oldest pending acknowledge or reject request (Pronto worker)
       description: >
         Marks the oldest pending request as running and returns it, or returns `data: null`. Requests
         still running after 30 minutes are first marked `unverified` (the worker stopped while running
@@ -3152,7 +3226,7 @@ paths:
           description: Content manager or API key required
   /api/pronto-queue/actions/{id}/result:
     post:
-      summary: Record the outcome of a running acknowledge request (Pronto worker)
+      summary: Record the outcome of a running acknowledge or reject request (Pronto worker)
       description: >
         Only a request that is `running` is updated; anything else returns 409, so a late fallback
         from the worker never overwrites the script's own result.

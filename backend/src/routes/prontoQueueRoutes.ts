@@ -2,8 +2,9 @@ import express, { Request, Response } from 'express';
 import { authenticateToken, requireContentManager } from '../middleware/auth';
 import { loadQueue, saveQueueSnapshot, validateQueueSnapshot } from '../services/prontoActionQueue';
 import {
+  QueueAction,
   claimNextRequest,
-  createAcknowledgeRequest,
+  createActionRequest,
   finishRequest,
   listRecentRequests,
   validateActionResult,
@@ -47,7 +48,7 @@ router.post('/snapshot', authenticateToken, requireContentManager, async (req: R
 
 /**
  * @route POST /api/pronto-queue/actions/claim
- * @desc Give the Pronto worker the oldest pending acknowledge request (marked running), or null
+ * @desc Give the Pronto worker the oldest pending acknowledge or reject request (marked running), or null
  * @access Content Manager or API key (the worker)
  */
 router.post('/actions/claim', authenticateToken, requireContentManager, async (_req: Request, res: Response) => {
@@ -61,7 +62,7 @@ router.post('/actions/claim', authenticateToken, requireContentManager, async (_
 
 /**
  * @route POST /api/pronto-queue/actions/:id/result
- * @desc Record the outcome of a running acknowledge request (used by the Pronto worker)
+ * @desc Record the outcome of a running acknowledge or reject request (used by the Pronto worker)
  * @access Content Manager or API key (the worker)
  */
 router.post('/actions/:id/result', authenticateToken, requireContentManager, async (req: Request, res: Response) => {
@@ -82,24 +83,34 @@ router.post('/actions/:id/result', authenticateToken, requireContentManager, asy
   }
 });
 
+const requestAction = (action: QueueAction) => async (req: Request, res: Response) => {
+  const user = req.user;
+  if (!user || String(user.Username || '').startsWith('api-key:')) {
+    return res.status(403).json({ success: false, message: `A ${action} must be requested by a signed-in user` });
+  }
+  const reason = action === 'reject' && req.body && typeof req.body.reason === 'string' ? req.body.reason : null;
+  try {
+    const result = await createActionRequest(String(req.params.orderNo || '').trim(), action, reason, user);
+    if (!result.ok) return res.status(result.status).json({ success: false, message: result.message });
+    return res.status(201).json({ success: true, data: result.request });
+  } catch (error) {
+    console.error(`Error creating a Pronto ${action} request:`, error);
+    return res.status(500).json({ success: false, message: 'Failed to create the request' });
+  }
+};
+
 /**
  * @route POST /api/pronto-queue/:orderNo/acknowledge
  * @desc Ask the Pronto worker to "Acknowledge for approval" a requisition that needs IT action
  * @access Content Manager (admin or doccon); not an API key
  */
-router.post('/:orderNo/acknowledge', authenticateToken, requireContentManager, async (req: Request, res: Response) => {
-  const user = req.user;
-  if (!user || String(user.Username || '').startsWith('api-key:')) {
-    return res.status(403).json({ success: false, message: 'An acknowledge must be requested by a signed-in user' });
-  }
-  try {
-    const result = await createAcknowledgeRequest(String(req.params.orderNo || '').trim(), user);
-    if (!result.ok) return res.status(result.status).json({ success: false, message: result.message });
-    return res.status(201).json({ success: true, data: result.request });
-  } catch (error) {
-    console.error('Error creating a Pronto acknowledge request:', error);
-    return res.status(500).json({ success: false, message: 'Failed to create the request' });
-  }
-});
+router.post('/:orderNo/acknowledge', authenticateToken, requireContentManager, requestAction('acknowledge'));
+
+/**
+ * @route POST /api/pronto-queue/:orderNo/reject
+ * @desc Ask the Pronto worker to "Reject for approval" a requisition that needs IT action; body { reason }
+ * @access Content Manager (admin or doccon); not an API key
+ */
+router.post('/:orderNo/reject', authenticateToken, requireContentManager, requestAction('reject'));
 
 export default router;

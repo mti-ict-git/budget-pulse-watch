@@ -125,3 +125,45 @@ test('worker results must use a final status', () => {
   assert.equal(validateActionResult({ status: 'approved' }).ok, false);
   assert.equal(validateActionResult(null).ok, false);
 });
+
+const { checkActionRequest } = require('../dist/services/prontoQueueActions');
+
+test('menuActions decide which action may be requested (Phase 31)', () => {
+  const queue = {
+    items: [
+      // 56047 as read on 2026-11-27: only Acknowledge and Reject are enabled.
+      { orderNo: '56047', category: 'it_action', prfId: 9, menuActions: ['Acknowledge for approval', 'Reject for approval'] },
+      { orderNo: '60002', category: 'it_action', prfId: 10, menuActions: ['Approve for convert'] },
+      { orderNo: '60003', category: 'it_action', prfId: 11, menuActions: null },
+      { orderNo: '42300', category: 'rejected', prfId: 1, menuActions: null },
+    ],
+  };
+  const reason = 'Wrong supplier, raise a new PR';
+  assert.deepEqual(checkActionRequest('56047', 'acknowledge', null, queue, []), { ok: true, prfId: 9 });
+  assert.deepEqual(checkActionRequest('56047', 'reject', reason, queue, []), { ok: true, prfId: 9 });
+  // Acknowledge not enabled at the last read.
+  assert.equal(checkActionRequest('60002', 'acknowledge', null, queue, []).status, 409);
+  assert.equal(checkActionRequest('60002', 'reject', reason, queue, []).status, 409);
+  // Menu not read: acknowledge stays possible (the worker checks Pronto), reject does not.
+  assert.equal(checkActionRequest('60003', 'acknowledge', null, queue, []).ok, true);
+  assert.match(checkActionRequest('60003', 'reject', reason, queue, []).message, /did not offer/);
+  // A reject needs a reason of 5 to 500 characters.
+  assert.equal(checkActionRequest('56047', 'reject', '', queue, []).status, 400);
+  assert.equal(checkActionRequest('56047', 'reject', ' no ', queue, []).status, 400);
+  assert.equal(checkActionRequest('56047', 'reject', 'x'.repeat(501), queue, []).status, 400);
+  // Not waiting for IT, and one open request per requisition whatever the action.
+  assert.equal(checkActionRequest('42300', 'reject', reason, queue, []).status, 409);
+  assert.equal(checkActionRequest('56047', 'reject', reason, queue, [{ OrderNo: '56047', Status: 'pending' }]).status, 409);
+});
+
+test('snapshot validation keeps menuActions', () => {
+  const parsed = validateQueueSnapshot({
+    rows: [
+      { orderNo: '56047', menuActions: ['Acknowledge for approval', 'Reject for approval', 42, ''] },
+      { orderNo: '56048' },
+    ],
+  });
+  assert.equal(parsed.ok, true);
+  assert.deepEqual(parsed.value.rows[0].menuActions, ['Acknowledge for approval', 'Reject for approval', '42']);
+  assert.equal(parsed.value.rows[1].menuActions, null);
+});

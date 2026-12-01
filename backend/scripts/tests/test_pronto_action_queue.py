@@ -10,6 +10,8 @@ sys.path.insert(0, os.path.abspath(os.path.join(HERE, "..", "..", "pronto-sync")
 
 from pronto_queue_parse import (  # noqa: E402
     acknowledge_blocker,
+    new_entry,
+    reject_blocker,
     card_value,
     it_display_name,
     label_value,
@@ -133,6 +135,33 @@ class AcknowledgeGuardTests(unittest.TestCase):
         ]
         self.assertIsNone(acknowledge_blocker(hist, NEXT_IT, "itmt"))
 
+    def test_second_round_after_someone_else_may_be_acknowledged(self):
+        # 56047 on 2026-11-27: MTI IT acknowledged, Zorro Zhao acknowledged, MTI IT is waiting again.
+        hist = [
+            entry(1, "MTI IT", None, ""),
+            entry(2, "MTI IT", "2026-11-26T12:25:00", "New Order"),
+            entry(3, "MTI IT", "2026-11-26T12:29:00", "Acknowledge"),
+            entry(4, "Zorro Zhao", "2026-11-27T09:27:00", "Acknowledge"),
+        ]
+        self.assertIsNone(acknowledge_blocker(hist, NEXT_IT, "itmt"))
+        # Right after IT's second acknowledge, a retry or a double click is still blocked.
+        again = hist + [entry(5, "MTI IT", "2026-11-27T17:40:00", "Acknowledge")]
+        self.assertIn("nobody acted after that", acknowledge_blocker(again, NEXT_IT, "itmt"))
+
+    def test_reject_guard(self):
+        hist = [entry(1, "MTI IT", "2026-11-26T12:25:00", "New Order"), entry(2, "MTI IT", "2026-11-26T12:29:00", "Acknowledge")]
+        # An earlier acknowledge does not block a reject.
+        self.assertIsNone(reject_blocker(hist, NEXT_IT, "itmt"))
+        self.assertIn("does not list", reject_blocker(hist, NEXT_IT[:1], "itmt"))
+        rejected = hist + [entry(3, "MTI IT", "2026-11-27T10:00:00", "Rejected")]
+        self.assertIn("Rejected", reject_blocker(rejected, NEXT_IT, "itmt"))
+
+    def test_new_reject_entry(self):
+        before = [entry(1, "MTI IT", "2026-11-26T12:25:00", "New Order")]
+        after = before + [entry(2, "MTI IT", "2026-11-27T17:40:00", "Rejected")]
+        self.assertEqual(new_entry(before, after, "MTI IT", "reject")["line_no"], 2)
+        self.assertIsNone(new_entry(before, after, "MTI IT", "acknowledge"))
+
     def test_new_acknowledge_found_only_when_newer(self):
         before = [entry(1, "MTI IT", "2026-11-20T08:00:00", "New Order")]
         same = before + [entry(2, "MTI IT", "2026-11-19T08:00:00", "Acknowledge")]
@@ -157,6 +186,11 @@ class QueueScheduleTests(unittest.TestCase):
         step = worker._acknowledge_step(worker._default_config_from_env(), "60001", 7)
         self.assertEqual(step.script, "pronto_action_queue.py")
         self.assertEqual(step.args[1:], ["--acknowledge", "60001", "--request-id", "7"])
+
+    def test_reject_step_passes_the_reason(self):
+        step = worker._action_step(worker._default_config_from_env(), "56047", 8, "reject", "Wrong supplier")
+        self.assertEqual(step.name, "reject")
+        self.assertEqual(step.args[1:], ["--reject", "56047", "--comment", "Wrong supplier", "--request-id", "8"])
 
     def test_sync_steps_keep_the_sync_script(self):
         steps = worker._build_steps(worker._default_config_from_env(), run_now_prf_no=None)

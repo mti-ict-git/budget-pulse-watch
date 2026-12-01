@@ -257,11 +257,12 @@ CREATE TABLE ProntoActionQueue (
     Priority NVARCHAR(10) NULL,
     NextActionByJson NVARCHAR(MAX) NOT NULL DEFAULT '[]',
     ApprovalsJson NVARCHAR(MAX) NOT NULL DEFAULT '[]',
+    MenuActionsJson NVARCHAR(1000) NULL, -- enabled Approve menu items (migration 034)
     ReadErrors NVARCHAR(1000) NULL,
     CheckedAt DATETIME2 NOT NULL
 );
 
--- Acknowledge requests from the Immediate Action page (migration 033)
+-- Acknowledge and reject requests from the Immediate Action page (migrations 033, 034)
 CREATE TABLE ProntoQueueActionRequest (
     RequestID INT IDENTITY(1,1) PRIMARY KEY,
     OrderNo NVARCHAR(20) NOT NULL,
@@ -274,7 +275,8 @@ CREATE TABLE ProntoQueueActionRequest (
         CHECK (Status IN ('pending', 'running', 'done', 'skipped', 'failed', 'unverified')),
     Message NVARCHAR(1000) NULL,
     StartedAt DATETIME2 NULL,
-    FinishedAt DATETIME2 NULL
+    FinishedAt DATETIME2 NULL,
+    Comment NVARCHAR(500) NULL -- reason of a reject request (migration 034)
 );
 CREATE INDEX IX_ProntoQueueActionRequest_Status_RequestedAt ON ProntoQueueActionRequest(Status, RequestedAt);
 

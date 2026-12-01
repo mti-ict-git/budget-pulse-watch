@@ -18,5 +18,9 @@ The list is read from Pronto every hour. The page shows when it was last read an
 
 ## Acknowledge from the Immediate Action page (Phase 30)
 
-Rows in **Needs IT review and approve / acknowledge** have an **Acknowledge** button for admin and doccon users. It asks for confirmation (order, supplier, total, PRF, and that Pronto records the action under the worker's account), then queues the request. The row shows the request status (waiting for the worker, acknowledging, acknowledged, not acknowledged with the reason, failed with nothing changed, or clicked but not confirmed) and the page refreshes itself every 15 seconds while a request is open. A **Recent acknowledge requests** list shows the last 14 days with who asked and the result. Only "Acknowledge for approval" is offered; approving, converting and rejecting stay in Pronto.
+Rows in **Needs IT review and approve / acknowledge** have an **Acknowledge** button for admin and doccon users. It asks for confirmation (order, supplier, total, PRF, and that Pronto records the action under the worker's account), then queues the request. The row shows the request status (waiting for the worker, acknowledging, acknowledged, not acknowledged with the reason, failed with nothing changed, or clicked but not confirmed) and the page refreshes itself every 15 seconds while a request is open. A **Recent requests** list shows the last 14 days with the action, who asked, the reject reason and the result.
+
+## Reject from the Immediate Action page (Phase 31)
+
+The same rows show a **Reject** button for admin and doccon users, only when the last hourly read saw "Reject for approval" enabled in Pronto's Approve menu for that requisition; Acknowledge is hidden when the read saw the menu without "Acknowledge for approval". Reject asks for a reason (5 to 500 characters), shown in the confirmation dialog, the row status and the recent requests list. The reason is kept in POMON; it is not typed into Pronto. Approving and converting stay in Pronto.
 
