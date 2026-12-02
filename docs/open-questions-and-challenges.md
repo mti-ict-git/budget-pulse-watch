@@ -182,3 +182,7 @@ Not seen yet. Pronto may ask for a reason or a confirmation. The worker cancels 
 ## Damaged PRF status values (2026-11-27)
 
 12 PRFs hold a status like `Updated:19333` or `Updated:DOMTU010017` (10 with budget year 2025, 2 with 2026: 39906, 39908) and one holds `Intansit`. They look like text written into the status by an old import (UpdatedAt clusters on 2026-02-11, 2026-03-30/31 and 2026-11-16). The dashboard counts them as "Unknown status" and `Intansit` as On order. Open: correct them from Pronto (a sync run for those PRFs, or a manual fix) and find which import wrote them.
+
+## Undoing the latest follow-up mark (2026-12-02)
+
+Hiding uses the latest follow-up mark that was not undone. If a user undoes the latest mark while an older mark of the same PRF is still within its 3 days, the older mark hides the PRF again. Unlikely (marks are normally 3 days apart, since the PRF is hidden in between) and accepted for now; revisit if users report it.

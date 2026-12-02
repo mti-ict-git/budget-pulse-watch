@@ -53,6 +53,7 @@ import { STATUS_GROUPS, STATUS_GROUP_LABEL, isStatusGroup } from "@/lib/prfStatu
 
 import type { PRFItem } from '@/types/prfItem';
 import { PRFItemsPanel } from '@/components/prf/PRFItemsPanel';
+import { FollowUpButton } from '@/components/followup/FollowUpModal';
 
 // PRF data interface
 interface PRFData {
@@ -1125,6 +1126,7 @@ export default function PRFMonitoring() {
           </p>
         </div>
         <div className="flex flex-wrap gap-2 justify-end">
+          <FollowUpButton />
           <Button
             variant="outline"
             onClick={handleBulkSync}

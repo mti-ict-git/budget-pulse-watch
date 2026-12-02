@@ -69,3 +69,44 @@ test('approvals waiting come first, then the longest delay', () => {
   );
   assert.deepEqual(items.map((i) => i.prfNo), ['B', 'A']);
 });
+
+// Follow-up marks (Phase 33): latest mark that was not undone; hidden while HiddenUntil is ahead.
+const { applyFollowUpNotes, validateFollowUpNote } = require('../dist/services/prfFollowUp');
+const item = (prfId) => ({ prfId, prfNo: String(prfId), title: null, status: 'Req. Approval Reqd', requiredDate: null, requiredAsap: false, allocatedBuyer: null, nextActionBy: [], lastActionAt: null, reasons: [], maxDays: 0 });
+const note = (over = {}) => ({
+  NoteID: 1, PRFID: 1, Note: 'Called the approver', CreatedByUserID: 7, CreatedByName: 'Widji Santoso',
+  CreatedAt: new Date('2026-11-15T02:00:00Z'), HiddenUntil: new Date('2026-11-18T02:00:00Z'), CancelledAt: null, CancelledByName: null, ...over
+});
+
+test('a recent mark hides the PRF and carries the note', () => {
+  const [a, b] = applyFollowUpNotes([item(1), item(2)], [note()], NOW);
+  assert.equal(a.hidden, true);
+  assert.equal(a.followUp.note, 'Called the approver');
+  assert.equal(a.followUp.by, 'Widji Santoso');
+  assert.equal(a.followUp.hiddenUntil, '2026-11-18T02:00:00.000Z');
+  assert.equal(b.hidden, false);
+  assert.equal(b.followUp, null);
+});
+
+test('an expired mark shows the PRF again but keeps the last note', () => {
+  const [a] = applyFollowUpNotes([item(1)], [note({ HiddenUntil: new Date('2026-11-16T01:59:00Z') })], NOW);
+  assert.equal(a.hidden, false);
+  assert.equal(a.followUp.noteId, 1);
+});
+
+test('the newest mark wins and undone marks are ignored', () => {
+  const older = note({ NoteID: 1, CreatedAt: new Date('2026-11-10T00:00:00Z'), HiddenUntil: new Date('2026-11-13T00:00:00Z') });
+  const newer = note({ NoteID: 2, Note: 'Second reminder', CreatedAt: new Date('2026-11-15T00:00:00Z') });
+  assert.equal(applyFollowUpNotes([item(1)], [older, newer], NOW)[0].followUp.noteId, 2);
+  const undone = { ...newer, CancelledAt: new Date('2026-11-15T03:00:00Z') };
+  const [a] = applyFollowUpNotes([item(1)], [older, undone], NOW);
+  assert.equal(a.followUp.noteId, 1);
+  assert.equal(a.hidden, false);
+});
+
+test('follow-up note validation trims and bounds the length', () => {
+  assert.deepEqual(validateFollowUpNote('  WA sent to approver  '), { ok: true, note: 'WA sent to approver' });
+  assert.equal(validateFollowUpNote('ok').ok, false);
+  assert.equal(validateFollowUpNote(undefined).ok, false);
+  assert.equal(validateFollowUpNote('x'.repeat(1001)).ok, false);
+});

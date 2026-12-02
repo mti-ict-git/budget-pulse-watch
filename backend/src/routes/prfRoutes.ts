@@ -2,7 +2,15 @@ import { Router, Request, Response } from 'express';
 import { PRFModel } from '../models/PRF';
 import { CreatePRFRequest, UpdatePRFRequest, PRFQueryParams, CreatePRFItemRequest, UpdatePRFItemParams } from '../models/types';
 import { executeQuery } from '../config/database';
-import { FOLLOW_UP_THRESHOLDS, listFollowUps } from '../services/prfFollowUp';
+import {
+  FOLLOW_UP_THRESHOLDS,
+  addFollowUpNote,
+  cancelFollowUpNote,
+  listFollowUpNotes,
+  listFollowUps,
+  validateFollowUpNote,
+} from '../services/prfFollowUp';
+import { canManageContent, UserRole } from '../utils/rolePermissions';
 import { authenticateToken, requireContentManager } from '../middleware/auth';
 import { NotificationModel } from '../models/Notification';
 import {
@@ -397,10 +405,82 @@ router.get('/follow-up', authenticateToken, async (req: Request, res: Response) 
   }
   try {
     const items = await listFollowUps(budgetYear);
-    return res.json({ success: true, data: { budgetYear, thresholds: FOLLOW_UP_THRESHOLDS, count: items.length, items } });
+    const hiddenCount = items.filter((i) => i.hidden).length;
+    return res.json({
+      success: true,
+      data: { budgetYear, thresholds: FOLLOW_UP_THRESHOLDS, count: items.length, activeCount: items.length - hiddenCount, hiddenCount, items },
+    });
   } catch (error) {
     console.error('Error building PRF follow-up list:', error);
     return res.status(500).json({ success: false, message: 'Failed to build follow-up list' });
+  }
+});
+
+const parseId = (raw: string): number | null => {
+  const n = Number(raw);
+  return Number.isInteger(n) && n > 0 ? n : null;
+};
+
+/**
+ * @route GET /api/prfs/:id/follow-up-notes
+ * @desc Follow-up notes of one PRF, newest first, including undone marks
+ * @access Authenticated
+ */
+router.get('/:id/follow-up-notes', authenticateToken, async (req: Request, res: Response) => {
+  const prfId = parseId(req.params.id);
+  if (!prfId) return res.status(400).json({ success: false, message: 'Invalid PRF id' });
+  try {
+    return res.json({ success: true, data: await listFollowUpNotes(prfId) });
+  } catch (error) {
+    console.error('Error loading follow-up notes:', error);
+    return res.status(500).json({ success: false, message: 'Failed to load follow-up notes' });
+  }
+});
+
+/**
+ * @route POST /api/prfs/:id/follow-up-notes
+ * @desc Mark a PRF as followed up with a note; it leaves the active follow-up list for 3 days
+ * @access Signed-in user (not an API key)
+ */
+router.post('/:id/follow-up-notes', authenticateToken, async (req: Request, res: Response) => {
+  const user = req.user;
+  if (!user || String(user.Username || '').startsWith('api-key:')) {
+    return res.status(403).json({ success: false, message: 'A follow-up must be marked by a signed-in user' });
+  }
+  const prfId = parseId(req.params.id);
+  if (!prfId) return res.status(400).json({ success: false, message: 'Invalid PRF id' });
+  const parsed = validateFollowUpNote(req.body?.note);
+  if (!parsed.ok) return res.status(400).json({ success: false, message: parsed.message });
+  try {
+    const note = await addFollowUpNote(prfId, parsed.note, user);
+    if (!note) return res.status(404).json({ success: false, message: 'PRF not found' });
+    return res.status(201).json({ success: true, data: note });
+  } catch (error) {
+    console.error('Error saving a follow-up note:', error);
+    return res.status(500).json({ success: false, message: 'Failed to save the follow-up note' });
+  }
+});
+
+/**
+ * @route POST /api/prfs/:id/follow-up-notes/:noteId/cancel
+ * @desc Undo a follow-up mark (kept in the history); the PRF returns to the active list
+ * @access The note's author, or admin/doccon
+ */
+router.post('/:id/follow-up-notes/:noteId/cancel', authenticateToken, async (req: Request, res: Response) => {
+  const user = req.user;
+  if (!user || String(user.Username || '').startsWith('api-key:')) {
+    return res.status(403).json({ success: false, message: 'A follow-up must be undone by a signed-in user' });
+  }
+  const prfId = parseId(req.params.id);
+  const noteId = parseId(req.params.noteId);
+  if (!prfId || !noteId) return res.status(400).json({ success: false, message: 'Invalid id' });
+  try {
+    const result = await cancelFollowUpNote(prfId, noteId, user, canManageContent(user.Role as UserRole));
+    if (!result.ok) return res.status(result.status).json({ success: false, message: result.message });
+    return res.json({ success: true, data: result.note });
+  } catch (error) {
+    console.error('Error undoing a follow-up note:', error);
+    return res.status(500).json({ success: false, message: 'Failed to undo the follow-up' });
   }
 });
 

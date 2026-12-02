@@ -248,6 +248,25 @@ export const ensureTablesExist = async (): Promise<void> => {
         ALTER TABLE dbo.ProntoQueueActionRequest ADD Comment NVARCHAR(500) NULL;
     `);
 
+    // Follow-up notes (Phase 33), same definition as migration 036.
+    await executeQuery(`
+      IF OBJECT_ID('dbo.PRFFollowUpNote', 'U') IS NULL
+      BEGIN
+        CREATE TABLE dbo.PRFFollowUpNote (
+          NoteID INT IDENTITY(1,1) PRIMARY KEY,
+          PRFID INT NOT NULL CONSTRAINT FK_PRFFollowUpNote_PRF REFERENCES dbo.PRF(PRFID) ON DELETE CASCADE,
+          Note NVARCHAR(1000) NOT NULL,
+          CreatedByUserID INT NULL,
+          CreatedByName NVARCHAR(200) NULL,
+          CreatedAt DATETIME2 NOT NULL CONSTRAINT DF_PRFFollowUpNote_CreatedAt DEFAULT SYSUTCDATETIME(),
+          HiddenUntil DATETIME2 NOT NULL,
+          CancelledAt DATETIME2 NULL,
+          CancelledByName NVARCHAR(200) NULL
+        );
+        CREATE INDEX IX_PRFFollowUpNote_PRFID_CreatedAt ON dbo.PRFFollowUpNote(PRFID, CreatedAt DESC);
+      END
+    `);
+
     const checkSettingsRow = `SELECT COUNT(*) AS Count FROM AppSettings`;
     const settingsCount = await executeQuery<{ Count: number }>(checkSettingsRow);
     const hasSettingsRow = (settingsCount.recordset[0]?.Count || 0) > 0;

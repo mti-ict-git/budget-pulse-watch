@@ -1586,3 +1586,33 @@ Dashboard numbers that add up and lead to the matching PRF list; Recent PRFs tha
 - Before (2026-11-27, production): Pending PRFs showed 0 while 9 PRFs waited for approval; 23 "On order" PRFs were in no card; "8 rejected" were 8 cancelled; Recent PRFs showed "Pending" for every status that was not approved, completed or cancelled.
 - Read-only query of the new rules on production: submitted in 2026 = waiting approval 9, approved 4, on order 23, completed 163, cancelled 8, unknown 2 (209 PRFs). The backfill estimate puts 55299 (Completed, 27 Nov), 56047, 55996, 56003, 56001 first.
 - 13 node tests (status groups with the production values, SQL rule order, plus the queue tests); backend build, frontend `tsc` and eslint pass.
+
+## Phase 33 - Follow-Up Marks On The Need Follow-up List
+
+### Objective
+
+Let users open the Need Follow-up list from PRF Monitoring at any time and mark a PRF as followed up with a note. Product owner, 2026-12-02: a marked PRF is hidden for 3 days and comes back if it still needs follow-up; notes are kept as a history per PRF; marks are shared by all users; any signed-in user may mark.
+
+### Source Documents
+
+- `docs/functional-specification.md` (Follow-up marks)
+- `docs/openapi.yaml` (`/api/prfs/follow-up`, `/api/prfs/{id}/follow-up-notes`, `/api/prfs/{id}/follow-up-notes/{noteId}/cancel`)
+- `docs/database-schema-specification.md` (`PRFFollowUpNote`, migration 036)
+- `docs/open-questions-and-challenges.md` (Undoing the latest follow-up mark)
+
+### Checklist
+
+- [x] `PRFFollowUpNote` (migration 036, also at startup; `schema.sql` updated).
+- [x] Follow-up API returns the latest mark per PRF, `hidden`, `activeCount` / `hiddenCount`; endpoints to list notes, mark (note 5–1000 characters, signed-in users only) and undo (author or admin/doccon; kept in the history).
+- [x] Follow-up dialog shared by the login modal and a **Need Follow-up (n)** button on PRF Monitoring; tabs To follow up / Followed up; mark dialog; history with Undo. The login modal opens only when something is still to follow up.
+- [ ] Deploy and check: mark a PRF, see it under Followed up for everyone, Undo, history.
+
+### Output
+
+A follow-up list the team can work through and record, without chasing the same PRF twice.
+
+### Challenge / Verification
+
+- 4 new node tests (latest mark wins, undone marks ignored, expired mark shows the PRF again with its last note, note validation); 11/11 follow-up tests pass.
+- Backend `tsc` build, frontend `tsc`, `vite build` and eslint on the dialog pass (one existing-style fast-refresh warning for the exported hook).
+- Not run locally: the local backend points at the production database, so the migration and the screen are checked after deploy.

@@ -240,6 +240,21 @@ CREATE TABLE PRFProntoApprovalHistory (
     UNIQUE (PRFID, PONumber, EntrySeq)
 );
 
+-- "Need Follow-up" notes: a PRF marked as followed up is hidden until HiddenUntil; Undo sets CancelledAt (migration 036)
+CREATE TABLE PRFFollowUpNote (
+    NoteID INT IDENTITY(1,1) PRIMARY KEY,
+    PRFID INT NOT NULL,
+    Note NVARCHAR(1000) NOT NULL,
+    CreatedByUserID INT NULL,
+    CreatedByName NVARCHAR(200) NULL,
+    CreatedAt DATETIME2 NOT NULL DEFAULT SYSUTCDATETIME(),
+    HiddenUntil DATETIME2 NOT NULL,
+    CancelledAt DATETIME2 NULL,
+    CancelledByName NVARCHAR(200) NULL,
+    FOREIGN KEY (PRFID) REFERENCES PRF(PRFID) ON DELETE CASCADE
+);
+CREATE INDEX IX_PRFFollowUpNote_PRFID_CreatedAt ON PRFFollowUpNote(PRFID, CreatedAt DESC);
+
 -- Pronto Immediate Action queue (PO M094), replaced by the hourly queue read (migration 032)
 CREATE TABLE ProntoActionQueue (
     OrderNo NVARCHAR(20) NOT NULL PRIMARY KEY,

@@ -10,6 +10,10 @@ The preview receipt is bounded in-memory state (15 minutes), not a new SQL entit
 
 ItemCode retains the part number (64 characters). ItemName is a 200-character display label; the full reviewed description is stored separately in Description (up to 1000). Quantities follow the existing INT schema; money follows existing decimal precision. PRF notes retain a bounded review summary and literal document notes.
 
+## PRFFollowUpNote (migration 036)
+
+Follow-up marks on the "Need Follow-up" list (Phase 33). One row per mark: `NoteID` (identity), `PRFID` (FK to `PRF`, cascade delete), `Note` NVARCHAR(1000), `CreatedByUserID` (nullable; no FK, LDAP users may have no `Users` row), `CreatedByName` NVARCHAR(200), `CreatedAt` DATETIME2 UTC (default `SYSUTCDATETIME()`), `HiddenUntil` DATETIME2 UTC (`CreatedAt` + 3 days), `CancelledAt` and `CancelledByName` (set by Undo; rows are never deleted). Index `IX_PRFFollowUpNote_PRFID_CreatedAt (PRFID, CreatedAt DESC)`. The latest row with `CancelledAt IS NULL` is the PRF's current mark; the PRF is hidden from the active list while its `HiddenUntil` is in the future. Migration 036 creates the table idempotently, and the backend does the same at startup (`initializeDatabase.ts`).
+
 ## PRF.StatusChangedAt (migration 035)
 
 When `PRF.Status` last changed (DATETIME2, UTC, default `SYSUTCDATETIME()` for new rows). `PRFModel.update` (used by the Pronto sync and the PRF edit API) and the OneDrive/Excel sync set it in the same `UPDATE` when the new status differs from the stored one. There is no trigger: PRF writes use `OUTPUT INSERTED.*` without `INTO`, which SQL Server refuses on a table with triggers. Rows that existed before the column were backfilled with an estimate: `CompletionDate` for completed PRFs, else the latest Pronto approval action (`PRFProntoApprovalHistory.ActionAt`), else `ApprovalDate`, `DateSubmit`, `RequestDate`, `UpdatedAt`. Index `IX_PRF_StatusChangedAt`. Used by `GET /api/reports/recent-status-changes`.
