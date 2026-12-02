@@ -339,7 +339,7 @@ export function FollowUpDialog({ open, onOpenChange, data, footer }: FollowUpDia
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-6xl">
+      <DialogContent className="max-w-7xl">
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
             <AlertTriangle className="h-5 w-5 text-amber-600" />
@@ -452,7 +452,7 @@ export function FollowUpDialog({ open, onOpenChange, data, footer }: FollowUpDia
                     ) : (
                       <div className="flex flex-col gap-1">
                         {i.reasons.map((r) => (
-                          <Badge key={r.code} variant="outline" className={`w-fit whitespace-nowrap font-normal ${REASON_STYLE[r.code]}`}>
+                          <Badge key={r.code} variant="outline" className={`w-fit max-w-[300px] font-normal ${REASON_STYLE[r.code]}`}>
                             {r.label}
                           </Badge>
                         ))}
@@ -464,7 +464,7 @@ export function FollowUpDialog({ open, onOpenChange, data, footer }: FollowUpDia
                       </div>
                     )}
                   </td>
-                  <td className="px-3 py-2">
+                  <td className="px-3 py-2 whitespace-nowrap">
                     <div className="flex justify-end gap-1">
                       {view === "active" && (
                         <Button size="sm" onClick={() => setMarking(i)} title="Mark as followed up with a note">
