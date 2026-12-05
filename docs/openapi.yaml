@@ -2044,7 +2044,8 @@ paths:
         by item cost code. `data.prfs.statusGroups` counts PRFs submitted in `fiscalYear`
         (YEAR(COALESCE(DateSubmit, RequestDate)), the PRF Monitoring year rule) by status group:
         waiting_approval (Req. Approval Reqd, PO Approval required), approved (Req. Approved),
-        on_order (On order, In transit), completed, cancelled (Cancelled, Rejected), unknown.
+        on_order (On order, In transit), completed (Completed, and Pronto's Updated:<number> = received,
+        not invoiced), cancelled (Cancelled, Rejected), unknown.
         `pendingPRFs` = waiting_approval, `approvedPRFs` = approved + on_order + completed,
         `rejectedPRFs` = cancelled (Phase 32). `data.prontoSync` gives the last Pronto sync run.
       tags: [Reports]
