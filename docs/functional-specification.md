@@ -32,3 +32,14 @@ The same rows show a **Reject** button for admin and doccon users, only when the
 - **Recent PRFs**: the five PRFs whose status changed most recently, showing the Pronto status text with the group colour, submitter, change date, and who acts next in Pronto. A row opens the PRF in PRF Monitoring.
 - **Budget alerts**: a budget line at 100% or more reads "over budget"; below that, "near limit".
 - The header shows the last Pronto sync time, and says when the last run failed.
+
+# Functional specification: Follow-up marks (Phase 33)
+
+The **Need Follow-up** list (rules: `GET /api/prfs/follow-up`) opens automatically after login as before, and now also from a **Need Follow-up (n)** button on PRF Monitoring at any time. "Remind me later" and "Don't show again today" only affect the automatic opening; the button always works. `n` counts the PRFs still to follow up.
+
+- The list has two tabs: **To follow up** and **Followed up**. Reason filters, buyer filter, search (now also over the note) and sort apply to the open tab.
+- **Followed up** on a row asks for a note (5–1000 characters, required): what was done, who was contacted. Saving hides the PRF from **To follow up** for 3 days. After that it comes back if it still matches a follow-up rule, showing its last follow-up note under the reasons. A PRF that no longer matches a rule leaves the list on its own.
+- **Followed up** tab: who marked it, when, the note and when it shows again.
+- The history icon opens every note of the PRF, newest first. **Undo** on the active mark returns the PRF to **To follow up**; undone marks stay in the history, struck through, with who undid them. Undo is allowed for the author and for admin/doccon.
+- Marks are shared: every user sees the same notes and the same hidden PRFs. Any signed-in user can mark; API keys cannot.
+- Follow-up notes are kept in POMON only; nothing is written to Pronto.

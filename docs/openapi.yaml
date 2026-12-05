@@ -50,6 +50,39 @@ components:
       description: |
         Provide API key using custom Authorization scheme: `Authorization: ApiKey <token>`
   schemas:
+    FollowUpMark:
+      type: object
+      properties:
+        noteId:
+          type: integer
+        note:
+          type: string
+        by:
+          type: string
+          nullable: true
+        at:
+          type: string
+          format: date-time
+        hiddenUntil:
+          type: string
+          format: date-time
+    FollowUpNote:
+      allOf:
+        - $ref: '#/components/schemas/FollowUpMark'
+        - type: object
+          properties:
+            prfId:
+              type: integer
+            byUserId:
+              type: integer
+              nullable: true
+            cancelledAt:
+              type: string
+              format: date-time
+              nullable: true
+            cancelledBy:
+              type: string
+              nullable: true
     ApiResponse:
       type: object
       properties:
@@ -2405,8 +2438,11 @@ paths:
 
   /api/prfs/follow-up:
     get:
-      summary: PRFs that need follow-up (login modal)
+      summary: PRFs that need follow-up (login modal and PRF Monitoring button)
       description: >
+        Each item also carries the latest follow-up mark that was not undone (followUp) and hidden
+        (true while that mark's hiddenUntil is in the future; the list shows hidden items under
+        "Followed up"). activeCount = items not hidden, hiddenCount = items hidden, count = both.
         Active PRFs (status not Completed, Cancelled or Rejected) of one budget year that match at
         least one rule. approval_waiting - Pronto lists an approver who has not acted yet and the
         last approval step is more than 3 days old. past_required_date - the Required Date has
@@ -2453,8 +2489,17 @@ paths:
                           pastRequiredDateMaxDays:
                             type: integer
                             example: 90
+                          followedUpHideDays:
+                            type: integer
+                            example: 3
                       count:
                         type: integer
+                      activeCount:
+                        type: integer
+                        description: Items not hidden by a follow-up mark
+                      hiddenCount:
+                        type: integer
+                        description: Items hidden by a recent follow-up mark
                       items:
                         type: array
                         items:
@@ -2502,10 +2547,137 @@ paths:
                                     type: string
                             maxDays:
                               type: integer
+                            followUp:
+                              allOf:
+                                - $ref: '#/components/schemas/FollowUpMark'
+                              nullable: true
+                            hidden:
+                              type: boolean
         '400':
           description: budgetYear is not a year
         '401':
           description: Authentication required
+  /api/prfs/{id}/follow-up-notes:
+    get:
+      summary: Follow-up notes of one PRF
+      description: All marks of the PRF, newest first, including undone ones (cancelledAt set).
+      tags: [PRFs]
+      security:
+        - bearerAuth: []
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            type: integer
+      responses:
+        '200':
+          description: Notes
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/FollowUpNote'
+        '400':
+          description: Invalid PRF id
+        '401':
+          description: Authentication required
+    post:
+      summary: Mark a PRF as followed up
+      description: >
+        Saves a note and hides the PRF from the active follow-up list for 3 days (hiddenUntil).
+        Shared by all users. Must be a signed-in user; API keys get 403. Nothing is written to Pronto.
+      tags: [PRFs]
+      security:
+        - bearerAuth: []
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            type: integer
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [note]
+              properties:
+                note:
+                  type: string
+                  minLength: 5
+                  maxLength: 1000
+                  description: Trimmed before the length check
+      responses:
+        '201':
+          description: Saved
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                  data:
+                    $ref: '#/components/schemas/FollowUpNote'
+        '400':
+          description: Invalid PRF id, or note shorter than 5 or longer than 1000 characters
+        '401':
+          description: Authentication required
+        '403':
+          description: Not a signed-in user (API key)
+        '404':
+          description: PRF not found
+  /api/prfs/{id}/follow-up-notes/{noteId}/cancel:
+    post:
+      summary: Undo a follow-up mark
+      description: >
+        Sets cancelledAt; the note stays in the history and the PRF returns to the active list
+        (unless an older mark of the same PRF is still within its hiddenUntil). Allowed for the
+        note's author and for admin/doccon.
+      tags: [PRFs]
+      security:
+        - bearerAuth: []
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            type: integer
+        - in: path
+          name: noteId
+          required: true
+          schema:
+            type: integer
+      responses:
+        '200':
+          description: Undone
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                  data:
+                    $ref: '#/components/schemas/FollowUpNote'
+        '400':
+          description: Invalid id
+        '401':
+          description: Authentication required
+        '403':
+          description: API key, or neither the author nor admin/doccon
+        '404':
+          description: Note not found for this PRF
+        '409':
+          description: Already undone
   /api/prfs/search:
     get:
       summary: Search PRFs

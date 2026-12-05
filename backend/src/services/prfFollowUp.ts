@@ -6,7 +6,12 @@ export const FOLLOW_UP_THRESHOLDS = {
   requisitionApprovedIdleDays: 7,
   /** Older overdue PRFs are left out (product owner, 2026-11-16): they are usually closed in practice. */
   pastRequiredDateMaxDays: 90,
+  /** A PRF marked as followed up stays off the active list this long (product owner, 2026-12-02). */
+  followedUpHideDays: 3,
 };
+
+export const FOLLOW_UP_NOTE_MIN = 5;
+export const FOLLOW_UP_NOTE_MAX = 1000;
 
 /** Pronto site time zone (WITA, UTC+8). Approval times are stored as Pronto wall-clock time. */
 const SITE_UTC_OFFSET_MS = 8 * 60 * 60 * 1000;
@@ -52,7 +57,78 @@ export interface FollowUpItem {
   lastActionAt: string | null;
   reasons: FollowUpReason[];
   maxDays: number;
+  /** Latest follow-up mark that was not undone, shared by all users. */
+  followUp?: FollowUpMark | null;
+  /** True while the latest mark hides the PRF from the active list. */
+  hidden?: boolean;
 }
+
+export interface FollowUpNoteRow {
+  NoteID: number;
+  PRFID: number;
+  Note: string;
+  CreatedByUserID: number | null;
+  CreatedByName: string | null;
+  CreatedAt: Date;
+  HiddenUntil: Date;
+  CancelledAt: Date | null;
+  CancelledByName: string | null;
+}
+
+export interface FollowUpMark {
+  noteId: number;
+  note: string;
+  by: string | null;
+  at: string;
+  hiddenUntil: string;
+}
+
+export interface FollowUpNote extends FollowUpMark {
+  prfId: number;
+  byUserId: number | null;
+  cancelledAt: string | null;
+  cancelledBy: string | null;
+}
+
+const toNote = (r: FollowUpNoteRow): FollowUpNote => ({
+  noteId: r.NoteID,
+  prfId: r.PRFID,
+  note: r.Note,
+  by: r.CreatedByName,
+  byUserId: r.CreatedByUserID,
+  at: r.CreatedAt.toISOString(),
+  hiddenUntil: r.HiddenUntil.toISOString(),
+  cancelledAt: r.CancelledAt ? r.CancelledAt.toISOString() : null,
+  cancelledBy: r.CancelledByName,
+});
+
+/**
+ * Pure: attaches the latest mark that was not undone to each item. An item is hidden while that
+ * mark's HiddenUntil is in the future; after that it shows again (it still matches a rule, or it
+ * would not be in the list).
+ */
+export const applyFollowUpNotes = (items: FollowUpItem[], notes: FollowUpNoteRow[], now: Date): FollowUpItem[] => {
+  const latest = new Map<number, FollowUpNoteRow>();
+  for (const n of notes) {
+    if (n.CancelledAt) continue;
+    const current = latest.get(n.PRFID);
+    if (!current || n.CreatedAt > current.CreatedAt || (n.CreatedAt.getTime() === current.CreatedAt.getTime() && n.NoteID > current.NoteID)) {
+      latest.set(n.PRFID, n);
+    }
+  }
+  return items.map((item) => {
+    const n = latest.get(item.prfId);
+    if (!n) return { ...item, followUp: null, hidden: false };
+    const mark: FollowUpMark = {
+      noteId: n.NoteID,
+      note: n.Note,
+      by: n.CreatedByName,
+      at: n.CreatedAt.toISOString(),
+      hiddenUntil: n.HiddenUntil.toISOString(),
+    };
+    return { ...item, followUp: mark, hidden: n.HiddenUntil.getTime() > now.getTime() };
+  });
+};
 
 const wallDays = (fromWall: Date, nowWall: number): number => Math.floor((nowWall - fromWall.getTime()) / DAY_MS);
 
@@ -147,5 +223,82 @@ export const listFollowUps = async (budgetYear: number, now = new Date()): Promi
       WHERE p.BudgetYear = @BudgetYear`,
     { BudgetYear: budgetYear }
   );
-  return buildFollowUps(prfs.recordset, approvals.recordset, now);
+  const items = buildFollowUps(prfs.recordset, approvals.recordset, now);
+  const notes = await executeQuery<FollowUpNoteRow>(
+    `SELECT n.NoteID, n.PRFID, n.Note, n.CreatedByUserID, n.CreatedByName, n.CreatedAt, n.HiddenUntil, n.CancelledAt, n.CancelledByName
+       FROM dbo.PRFFollowUpNote n
+       INNER JOIN dbo.PRF p ON p.PRFID = n.PRFID
+      WHERE p.BudgetYear = @BudgetYear AND n.CancelledAt IS NULL`,
+    { BudgetYear: budgetYear }
+  );
+  return applyFollowUpNotes(items, notes.recordset, now);
+};
+
+type NoteUser = { UserID?: number; FirstName?: string; LastName?: string; Username?: string; Role?: string };
+
+const userName = (user: NoteUser): string | null =>
+  [user.FirstName, user.LastName].filter(Boolean).join(' ').trim() || user.Username || null;
+
+const NOTE_COLUMNS = 'NoteID, PRFID, Note, CreatedByUserID, CreatedByName, CreatedAt, HiddenUntil, CancelledAt, CancelledByName';
+
+/** Validates a follow-up note: trimmed, FOLLOW_UP_NOTE_MIN..FOLLOW_UP_NOTE_MAX characters. */
+export const validateFollowUpNote = (raw: unknown): { ok: true; note: string } | { ok: false; message: string } => {
+  const note = typeof raw === 'string' ? raw.trim() : '';
+  if (note.length < FOLLOW_UP_NOTE_MIN) return { ok: false, message: `note must be at least ${FOLLOW_UP_NOTE_MIN} characters` };
+  if (note.length > FOLLOW_UP_NOTE_MAX) return { ok: false, message: `note must be at most ${FOLLOW_UP_NOTE_MAX} characters` };
+  return { ok: true, note };
+};
+
+/** All follow-up notes of one PRF, newest first, including undone ones. */
+export const listFollowUpNotes = async (prfId: number): Promise<FollowUpNote[]> => {
+  const result = await executeQuery<FollowUpNoteRow>(
+    `SELECT ${NOTE_COLUMNS} FROM dbo.PRFFollowUpNote WHERE PRFID = @PRFID ORDER BY CreatedAt DESC, NoteID DESC`,
+    { PRFID: prfId }
+  );
+  return result.recordset.map(toNote);
+};
+
+/** Marks a PRF as followed up; it is hidden from the active list for `followedUpHideDays`. Null if the PRF does not exist. */
+export const addFollowUpNote = async (prfId: number, note: string, user: NoteUser, now = new Date()): Promise<FollowUpNote | null> => {
+  const exists = await executeQuery<{ PRFID: number }>('SELECT PRFID FROM dbo.PRF WHERE PRFID = @PRFID', { PRFID: prfId });
+  if (exists.recordset.length === 0) return null;
+  const hiddenUntil = new Date(now.getTime() + FOLLOW_UP_THRESHOLDS.followedUpHideDays * DAY_MS);
+  const result = await executeQuery<FollowUpNoteRow>(
+    `INSERT INTO dbo.PRFFollowUpNote (PRFID, Note, CreatedByUserID, CreatedByName, CreatedAt, HiddenUntil)
+     OUTPUT ${NOTE_COLUMNS.split(', ').map((c) => `inserted.${c}`).join(', ')}
+     VALUES (@PRFID, @Note, @UserID, @Name, @Now, @HiddenUntil)`,
+    { PRFID: prfId, Note: note, UserID: user.UserID && user.UserID > 0 ? user.UserID : null, Name: userName(user), Now: now, HiddenUntil: hiddenUntil }
+  );
+  return toNote(result.recordset[0]);
+};
+
+export type CancelResult =
+  | { ok: true; note: FollowUpNote }
+  | { ok: false; status: 403 | 404 | 409; message: string };
+
+/** Undoes a mark (kept in the history with CancelledAt). Allowed for the author and for admins/doccon. */
+export const cancelFollowUpNote = async (
+  prfId: number,
+  noteId: number,
+  user: NoteUser,
+  canManage: boolean,
+  now = new Date()
+): Promise<CancelResult> => {
+  const found = await executeQuery<FollowUpNoteRow>(
+    `SELECT ${NOTE_COLUMNS} FROM dbo.PRFFollowUpNote WHERE NoteID = @NoteID AND PRFID = @PRFID`,
+    { NoteID: noteId, PRFID: prfId }
+  );
+  const row = found.recordset[0];
+  if (!row) return { ok: false, status: 404, message: 'Follow-up note not found' };
+  if (row.CancelledAt) return { ok: false, status: 409, message: 'This follow-up was already undone' };
+  const isAuthor = !!user.UserID && user.UserID > 0 && row.CreatedByUserID === user.UserID;
+  if (!isAuthor && !canManage) return { ok: false, status: 403, message: 'Only the author or an admin can undo this follow-up' };
+  const result = await executeQuery<FollowUpNoteRow>(
+    `UPDATE dbo.PRFFollowUpNote SET CancelledAt = @Now, CancelledByName = @Name
+     OUTPUT ${NOTE_COLUMNS.split(', ').map((c) => `inserted.${c}`).join(', ')}
+     WHERE NoteID = @NoteID AND CancelledAt IS NULL`,
+    { NoteID: noteId, Now: now, Name: userName(user) }
+  );
+  if (!result.recordset[0]) return { ok: false, status: 409, message: 'This follow-up was already undone' };
+  return { ok: true, note: toNote(result.recordset[0]) };
 };
