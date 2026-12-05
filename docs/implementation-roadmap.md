@@ -1605,7 +1605,7 @@ Let users open the Need Follow-up list from PRF Monitoring at any time and mark 
 - [x] `PRFFollowUpNote` (migration 036, also at startup; `schema.sql` updated).
 - [x] Follow-up API returns the latest mark per PRF, `hidden`, `activeCount` / `hiddenCount`; endpoints to list notes, mark (note 5–1000 characters, signed-in users only) and undo (author or admin/doccon; kept in the history).
 - [x] Follow-up dialog shared by the login modal and a **Need Follow-up (n)** button on PRF Monitoring; tabs To follow up / Followed up; mark dialog; history with Undo. The login modal opens only when something is still to follow up.
-- [ ] Deploy and check: mark a PRF, see it under Followed up for everyone, Undo, history.
+- [x] Deploy and check. Deployed 2026-12-02 (migration 036 created `PRFFollowUpNote` and its index at startup); layout fix `d76a6b8` deployed 2026-12-05 after the action column was found off-screen at 1440 px. Checked 2026-12-05 in the browser as an admin user: real use by a doccon user on 2026-12-04 marked 27 PRFs with notes, all hidden until 2026-12-07, so the PRF Monitoring button showed "Need Follow-up (1)"; the API returned count 28, activeCount 1, hiddenCount 27; the "Followed up (27)" tab showed author, time, "shows again" time and note for another user's marks; the history dialog of 52726 showed the mark with "Hidden until" and Undo; the table fits 1440 px without horizontal scroll. Undo was not clicked to keep the real marks; it is covered by the API rules and the unit tests only.
 
 ### Output
 
