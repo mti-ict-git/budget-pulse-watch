@@ -32,7 +32,7 @@ export const statusGroupOf = (status: string | null | undefined): StatusGroup =>
   const s = (status || "").trim().toLowerCase();
   if (!s) return "unknown";
   if (s.includes("cancel") || s.includes("reject")) return "cancelled";
-  if (s.startsWith("complete")) return "completed";
+  if (s.startsWith("complete") || s.startsWith("updated:")) return "completed";
   if (s.includes("approval req")) return "waiting_approval";
   if (s.includes("approved")) return "approved";
   if (s === "on order" || s.includes("transit") || s === "intansit") return "on_order";

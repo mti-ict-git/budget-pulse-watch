@@ -15,7 +15,9 @@ test('Pronto statuses map to the pipeline groups', () => {
     Completed: 'completed',
     Cancelled: 'cancelled',
     Rejected: 'cancelled',
-    'Updated:26552': 'unknown',
+    'Updated:26552': 'completed', // Pronto code 70: received in full, invoice not recorded yet
+    'Updated:DOMTU010017': 'completed',
+    'Updated': 'unknown',
     '': 'unknown',
   };
   for (const [status, group] of Object.entries(cases)) {

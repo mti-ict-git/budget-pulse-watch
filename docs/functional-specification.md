@@ -27,7 +27,7 @@ The same rows show a **Reject** button for admin and doccon users, only when the
 # Functional specification: Dashboard PRF status (Phase 32)
 
 - **Status pipeline** replaces the Total / Approved / Pending cards: Waiting approval → Approved → On order → Completed, with Cancelled / rejected and Unknown status below. Counts are PRFs submitted in the current year. Each number opens PRF Monitoring filtered by that group and year (`/prf?statusGroup=...&year=...`); PRF Monitoring's Status filter also offers the groups ("Group: ...") next to the exact statuses.
-- Groups: Waiting approval = Req. Approval Reqd, PO Approval required; Approved = Req. Approved; On order = On order, In transit; Completed; Cancelled / rejected = Cancelled, Rejected; Unknown = anything else (for example damaged values such as `Updated:26552`).
+- Groups: Waiting approval = Req. Approval Reqd, PO Approval required; Approved = Req. Approved; On order = On order, In transit; Completed = Completed, and Pronto's `Updated:<number>` (status code 70: goods received in full, supplier invoice not recorded yet; Pronto changes it to Completed once invoiced; product owner, 2026-12-05); Cancelled / rejected = Cancelled, Rejected; Unknown = anything else.
 - **Cards**: Budget utilization (with the number of budget lines at or over 100%, opens Budget Overview) and Immediate Action (requisitions waiting for IT and rejected ones in Pronto, opens Immediate Action).
 - **Recent PRFs**: the five PRFs whose status changed most recently, showing the Pronto status text with the group colour, submitter, change date, and who acts next in Pronto. A row opens the PRF in PRF Monitoring.
 - **Budget alerts**: a budget line at 100% or more reads "over budget"; below that, "near limit".

@@ -179,9 +179,11 @@ The product owner asked whether the hourly queue read (Phase 29) can run in its 
 
 Not seen yet. Pronto may ask for a reason or a confirmation. The worker cancels any question or new input field and reports its text as `unverified`, so the first real reject is also the probe. If Pronto asks for a reason, the next step is to type the POMON reason into it (decision needed: the reason length Pronto accepts, and whether the POMON reason should be used as is).
 
-## Damaged PRF status values (2026-11-27)
+## Resolved: "damaged" PRF status values (2026-11-27, resolved 2026-12-05)
 
-12 PRFs hold a status like `Updated:19333` or `Updated:DOMTU010017` (10 with budget year 2025, 2 with 2026: 39906, 39908) and one holds `Intansit`. They look like text written into the status by an old import (UpdatedAt clusters on 2026-02-11, 2026-03-30/31 and 2026-11-16). The dashboard counts them as "Unknown status" and `Intansit` as On order. Open: correct them from Pronto (a sync run for those PRFs, or a manual fix) and find which import wrote them.
+The `Updated:<number>` values are real Pronto statuses, not import damage: Pronto shows them (status code 70) when the goods are received in full and the supplier invoice is not recorded yet, and changes them to Completed (code 90) once invoiced. POMON now counts `Updated:*` as Completed (product owner). A read-only dry run of the header sync for budget year 2025 (2026-12-05) showed 9 of the 12 PRFs already Completed in Pronto (28134, 28210, 30183, 32397, 36106, 37576 `Intansit`, 37592, 37979, 38018), but the hourly sync only reads the current budget year, so POMON kept the old value. Those 9 were set to Completed in production (Status only, `StatusChangedAt` = Pronto received date, one transaction guarded on the old value). 28137 (2025), 39906 and 39908 (2026) are still `Updated:*` in Pronto and stay as they are; the 2026 ones change on their own when Pronto completes them.
+
+Still open: PRFs of past budget years are never re-read from Pronto, so they can drift. A full 2025 header sync would change vendor, approver, buyer, dates and amounts on 64 PRFs and was not run.
 
 ## Undoing the latest follow-up mark (2026-12-02)
 
